@@ -33,6 +33,7 @@ import com.nutra.app.domain.model.FoodItem
 import com.nutra.app.domain.model.MealType
 import com.nutra.app.feature.dashboard.LoggingSheetUiState
 import com.nutra.app.feature.logging.AddFoodModalSheet
+import kotlinx.collections.immutable.persistentListOf
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -201,7 +202,7 @@ class AddFoodModalSheetPredictiveBackTest {
                 LoggingSheetUiState(
                     activeLoggingMealType = MealType.BREAKFAST,
                     isCatalogLoading = false,
-                    rankedFoods = listOf(eggFood, oatsFood),
+                    rankedFoods = persistentListOf(eggFood, oatsFood),
                 ),
             )
             var dismissSheetCount = 0
@@ -315,7 +316,7 @@ class AddFoodModalSheetPredictiveBackTest {
                 LoggingSheetUiState(
                     activeLoggingMealType = MealType.LUNCH,
                     isCatalogLoading = false,
-                    rankedFoods = listOf(eggFood, oatsFood),
+                    rankedFoods = persistentListOf(eggFood, oatsFood),
                 ),
             )
             var closePortionCount = 0

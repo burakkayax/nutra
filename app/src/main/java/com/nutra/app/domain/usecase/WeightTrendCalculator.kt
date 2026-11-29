@@ -88,6 +88,7 @@ class WeightTrendCalculator @Inject constructor() {
                     dateIso = entry.dateIso,
                     rawWeightKg = entry.weightKg,
                     emaTrendKg = roundedEma,
+                    epochDay = parsedDates[i]?.toEpochDay() ?: 0L,
                 ),
             )
         }

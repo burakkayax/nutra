@@ -169,6 +169,7 @@ class ContextualMealRankerAndComboEngine @Inject constructor(
             normCache.getOrPut(text) { TurkishTextNormalizer.normalize(text) }
 
         val classifiedCatalog = classifier.classifyCatalog(catalogFoods)
+        val eligibilityMatcher = classifier.prepareEligibilityMatcher(dietaryProfile, feedbackByKey)
         val classifiedById = HashMap<Long, com.nutra.app.domain.intelligence.ClassifiedFood>(classifiedCatalog.size)
         val classifiedByNormName = HashMap<String, com.nutra.app.domain.intelligence.ClassifiedFood>(classifiedCatalog.size)
         val eligibleCatalog = ArrayList<FoodItem>(classifiedCatalog.size)
@@ -176,7 +177,7 @@ class ContextualMealRankerAndComboEngine @Inject constructor(
             if (cf.food.id > 0L) classifiedById[cf.food.id] = cf
             val nName = cf.food.normalizedName.ifBlank { cachedNorm(cf.food.name) }
             classifiedByNormName.putIfAbsent(nName, cf)
-            if (classifier.isAllowedByPreferences(cf, dietaryProfile, feedbackByKey, requireReadyToEat = true, forAutomaticRecommendation = true)) {
+            if (eligibilityMatcher.isEligible(cf, requireReadyToEat = true, forAutomaticRecommendation = true)) {
                 eligibleCatalog.add(cf.food)
             }
         }
@@ -185,10 +186,8 @@ class ContextualMealRankerAndComboEngine @Inject constructor(
             val matched = log.foodId?.let { classifiedById[it] }
                 ?: classifiedByNormName[cachedNorm(log.foodName)]
             if (matched != null) {
-                return classifier.isAllowedByPreferences(
+                return eligibilityMatcher.isEligible(
                     classified = matched,
-                    dietaryProfile = dietaryProfile,
-                    feedbackByKey = feedbackByKey,
                     requireReadyToEat = false,
                     forAutomaticRecommendation = true,
                 )

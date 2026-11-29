@@ -3,6 +3,8 @@ package com.nutra.app.domain.intelligence
 import com.nutra.app.domain.model.FoodItem
 import com.nutra.app.domain.model.ServingUnitLabels
 import com.nutra.app.domain.usecase.TurkishTextNormalizer
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 import javax.inject.Inject
 import kotlin.math.abs
 import kotlin.math.max
@@ -31,7 +33,7 @@ class PortionOptimizer @Inject constructor() {
     ): CustomPortionOptimizationResult {
         if (foods.isEmpty()) {
             return CustomPortionOptimizationResult(
-                items = emptyList(),
+                items = persistentListOf(),
                 totalCalories = 0,
                 totalProtein = 0f,
                 totalCarbs = 0f,
@@ -90,40 +92,54 @@ class PortionOptimizer @Inject constructor() {
             }
         }
 
-        // Exact 1-D coordinate descent on strictly convex quadratic objective
+        // Precompute per-item quadratic coefficients & running totals for O(ITERS * k) coordinate descent
+        val ae = DoubleArray(k) { ePerG[it] / normE }
+        val ap = DoubleArray(k) { pPerG[it] / normP }
+        val ac = DoubleArray(k) { cPerG[it] / normC }
+        val af = DoubleArray(k) { fPerG[it] / normF }
+        val ar = DoubleArray(k) { 1.0 / max(anchorG[it], 20.0) }
+        val quadA = DoubleArray(k) { i ->
+            wE * ae[i] * ae[i] + wP * ap[i] * ap[i] + wC * ac[i] * ac[i] + wF * af[i] * af[i] + lambdaReg * ar[i] * ar[i]
+        }
+        val regConst = DoubleArray(k) { i ->
+            lambdaReg * ar[i] * (-anchorG[i] / max(anchorG[i], 20.0))
+        }
+
+        var runE = 0.0
+        var runP = 0.0
+        var runC = 0.0
+        var runF = 0.0
+        for (i in 0 until k) {
+            val gi = g[i]
+            runE += ePerG[i] * gi
+            runP += pPerG[i] * gi
+            runC += cPerG[i] * gi
+            runF += fPerG[i] * gi
+        }
+
+        // Exact 1-D coordinate descent on strictly convex quadratic objective in O(24 * k)
         repeat(COORDINATE_DESCENT_ITERS) {
             for (i in 0 until k) {
-                var sumE = 0.0
-                var sumP = 0.0
-                var sumC = 0.0
-                var sumF = 0.0
-                for (j in 0 until k) {
-                    if (j == i) continue
-                    sumE += ePerG[j] * g[j]
-                    sumP += pPerG[j] * g[j]
-                    sumC += cPerG[j] * g[j]
-                    sumF += fPerG[j] * g[j]
-                }
-
-                val ae = ePerG[i] / normE
-                val ap = pPerG[i] / normP
-                val ac = cPerG[i] / normC
-                val af = fPerG[i] / normF
-                val ar = 1.0 / max(anchorG[i], 20.0)
+                val qa = quadA[i]
+                if (qa <= 1e-12) continue
+                val oldG = g[i]
+                val sumE = runE - ePerG[i] * oldG
+                val sumP = runP - pPerG[i] * oldG
+                val sumC = runC - cPerG[i] * oldG
+                val sumF = runF - fPerG[i] * oldG
 
                 val re = (sumE - targetE) / normE
                 val rp = (sumP - targetP) / normP
                 val rc = (sumC - targetC) / normC
                 val rf = (sumF - targetF) / normF
-                val rr = -anchorG[i] / max(anchorG[i], 20.0)
 
-                val quadA = wE * ae * ae + wP * ap * ap + wC * ac * ac + wF * af * af + lambdaReg * ar * ar
-                val linB = wE * ae * re + wP * ap * rp + wC * ac * rc + wF * af * rf + lambdaReg * ar * rr
-
-                if (quadA > 1e-12) {
-                    val opt = (-linB / quadA).coerceIn(minG[i], maxG[i])
-                    g[i] = opt
-                }
+                val linB = wE * ae[i] * re + wP * ap[i] * rp + wC * ac[i] * rc + wF * af[i] * rf + regConst[i]
+                val opt = (-linB / qa).coerceIn(minG[i], maxG[i])
+                g[i] = opt
+                runE = sumE + ePerG[i] * opt
+                runP = sumP + pPerG[i] * opt
+                runC = sumC + cPerG[i] * opt
+                runF = sumF + fPerG[i] * opt
             }
         }
 
@@ -174,7 +190,7 @@ class PortionOptimizer @Inject constructor() {
         }
 
         return CustomPortionOptimizationResult(
-            items = snapped,
+            items = snapped.toImmutableList(),
             totalCalories = totalCal,
             totalProtein = round1(totalP.toFloat()),
             totalCarbs = round1(totalC.toFloat()),

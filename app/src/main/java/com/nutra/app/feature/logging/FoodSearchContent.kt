@@ -79,7 +79,6 @@ import com.nutra.app.domain.model.SmartComboSuggestion
 import com.nutra.app.feature.dashboard.LoggingSheetUiState
 import kotlin.math.roundToInt
 import kotlinx.collections.immutable.ImmutableList
-import kotlinx.collections.immutable.toImmutableList
 
 private val NON_ALL_FOOD_CATEGORIES = FoodCategory.entries.filter { it != FoodCategory.ALL }
 
@@ -100,8 +99,6 @@ internal fun CatalogAndSmartComboTab(
 ) {
     var isSearchFocused by remember { mutableStateOf(false) }
     val showSmartCombos = state.shouldShowSmartCombos && !isSearchFocused
-    val immutableRankedFoods = remember(state.rankedFoods) { state.rankedFoods.toImmutableList() }
-    val immutableSmartCombos = remember(state.smartCombos) { state.smartCombos.toImmutableList() }
 
     Column(modifier = Modifier.fillMaxSize()) {
         CatalogSearchField(
@@ -114,8 +111,8 @@ internal fun CatalogAndSmartComboTab(
         Spacer(Modifier.height(8.dp))
 
         CatalogFoodResultsList(
-            rankedFoods = immutableRankedFoods,
-            smartCombos = immutableSmartCombos,
+            rankedFoods = state.rankedFoods,
+            smartCombos = state.smartCombos,
             showSmartCombos = showSmartCombos,
             isSearchActive = state.isSearchActive,
             isCatalogLoading = state.isCatalogLoading,

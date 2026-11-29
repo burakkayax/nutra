@@ -12,6 +12,8 @@ import com.nutra.app.domain.usecase.NutritionCalculatorUseCase
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 import javax.inject.Inject
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.max
@@ -266,8 +268,8 @@ open class AdaptiveMetabolismEngine @Inject constructor(
             activeDailyCalorieGoal = profile.goals.calories,
             targetWeightKg = safeTargetWeight,
             dataQuality = dataQuality,
-            tdeeHistory = kalmanResult.history,
-            projectionCurve = projectionCurve,
+            tdeeHistory = kalmanResult.history.toImmutableList(),
+            projectionCurve = projectionCurve.toImmutableList(),
             targetEta = targetEta,
             plateauAssessment = plateauAssessment,
             calorieProposal = calorieProposal,
@@ -924,7 +926,7 @@ open class AdaptiveMetabolismEngine @Inject constructor(
                 stallDurationDays = 0,
                 headline = "Kilo koruma hedefi aktif",
                 explanation = "Kilonu koruma hedefinde yatay seyir beklenen ve sağlıklı bir durumdur.",
-                factors = emptyList(),
+                factors = persistentListOf(),
                 recommendsWaiting = false,
             )
         }
@@ -940,7 +942,7 @@ open class AdaptiveMetabolismEngine @Inject constructor(
                 stallDurationDays = 0,
                 headline = "Hedef kilona ulaştın",
                 explanation = "Trend kilon hedef kilona ulaşmış görünüyor; plato yerine koruma dengesi ön planda.",
-                factors = emptyList(),
+                factors = persistentListOf(),
                 recommendsWaiting = false,
             )
         }
@@ -951,7 +953,7 @@ open class AdaptiveMetabolismEngine @Inject constructor(
                 stallDurationDays = 0,
                 headline = "Plato değerlendirmesi için veri toplanıyor",
                 explanation = "Kilo durağanlığını güvenilir biçimde ayırt etmek için en az 2–3 haftalık tartı ve öğün takibi gerekir.",
-                factors = emptyList(),
+                factors = persistentListOf(),
                 recommendsWaiting = true,
             )
         }
@@ -959,12 +961,38 @@ open class AdaptiveMetabolismEngine @Inject constructor(
         val endDate = minOf(smoothedWeighIns.last().date, today)
         val endWeight = dailyTrendByDate[endDate] ?: currentTrendWeightKg
 
-        // Measure how many consecutive days back from endDate the trend stayed flat using robust OLS trend progress
+        // Single O(W) backward OLS pass from endDate (shift-invariant x = -offset gives exact window slope)
         var stallDays = 0
-        for (daysBack in 14..35) {
+        var olsN = 0
+        var olsSumX = 0.0
+        var olsSumY = 0.0
+        var olsSumXX = 0.0
+        var olsSumXY = 0.0
+        for (daysBack in 0..35) {
             val pastDate = endDate.minusDays(daysBack.toLong())
-            val pastWeight = dailyTrendByDate[pastDate] ?: break
-            val windowRateKgPerWeek = computeWindowWeeklyRate(dailyTrendByDate, pastDate, endDate)
+            val pastWeight = dailyTrendByDate[pastDate]
+            if (pastWeight != null) {
+                val x = (-daysBack).toDouble()
+                val y = pastWeight.toDouble()
+                olsN++
+                olsSumX += x
+                olsSumY += y
+                olsSumXX += x * x
+                olsSumXY += x * y
+            }
+            if (daysBack < 14) continue
+            if (pastWeight == null) break
+
+            val windowRateKgPerWeek = if (olsN < 3) {
+                0f
+            } else {
+                val denom = olsN * olsSumXX - olsSumX * olsSumX
+                if (abs(denom) < 1e-6) {
+                    0f
+                } else {
+                    (((olsN * olsSumXY - olsSumX * olsSumY) / denom) * 7.0).toFloat().coerceIn(-3.0f, 3.0f)
+                }
+            }
             val modeledProgressTowardGoal = when (profile.goalType) {
                 GoalType.LOSE_WEIGHT -> -(windowRateKgPerWeek * (daysBack / 7f))
                 GoalType.GAIN_MUSCLE -> (windowRateKgPerWeek * (daysBack / 7f))
@@ -989,7 +1017,7 @@ open class AdaptiveMetabolismEngine @Inject constructor(
                 stallDurationDays = 0,
                 headline = "Kilo trendi hedefine doğru ilerliyor",
                 explanation = "Son haftalarda anlamlı bir durağanlık tespit edilmedi; mevcut ritmini koruyabilirsin.",
-                factors = emptyList(),
+                factors = persistentListOf(),
                 recommendsWaiting = false,
             )
         }
@@ -1109,7 +1137,7 @@ open class AdaptiveMetabolismEngine @Inject constructor(
             stallDurationDays = stallDays,
             headline = headline,
             explanation = explanation,
-            factors = factors,
+            factors = factors.toImmutableList(),
             recommendsWaiting = recommendsWaiting,
         )
     }

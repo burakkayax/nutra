@@ -70,6 +70,9 @@ interface NutraDao {
     @Update
     suspend fun updateFood(food: FoodItemEntity)
 
+    @Update
+    suspend fun updateFoods(foods: List<FoodItemEntity>)
+
     @Query("UPDATE food_items SET isFavorite = :isFavorite WHERE id = :foodId")
     suspend fun updateFavorite(foodId: Long, isFavorite: Boolean)
 
@@ -174,6 +177,9 @@ interface NutraDao {
 
     @Query("SELECT * FROM weight_logs ORDER BY dateIso ASC, timestampMillis ASC")
     suspend fun getAllWeightLogsSnapshot(): List<WeightLogEntity>
+
+    @Query("SELECT * FROM weight_logs ORDER BY dateIso DESC, timestampMillis DESC, id DESC LIMIT 1")
+    suspend fun getLatestWeightLog(): WeightLogEntity?
 
     @Query("SELECT * FROM weight_logs WHERE dateIso = :dateIso ORDER BY timestampMillis DESC, id DESC LIMIT 1")
     suspend fun findLatestWeightLogForDate(dateIso: String): WeightLogEntity?

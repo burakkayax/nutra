@@ -10,6 +10,7 @@ import com.nutra.app.domain.model.UserProfile
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 import javax.inject.Inject
+import kotlinx.collections.immutable.toImmutableList
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.roundToInt
@@ -263,7 +264,7 @@ class UserEatingProfileLearner @Inject constructor() {
             mealCalorieShares = mealShares,
             coOccurrencePairs = coOccurrence,
             mealCoOccurrencePairs = mealCoOccurrence,
-            micronutrientSignals = micronutrientSignals,
+            micronutrientSignals = micronutrientSignals.toImmutableList(),
         )
     }
 

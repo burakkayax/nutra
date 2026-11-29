@@ -4,8 +4,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -57,7 +55,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -81,6 +79,7 @@ import com.nutra.app.core.designsystem.NutraIcons
 import com.nutra.app.core.designsystem.NutraNumericInputDialog
 import com.nutra.app.core.designsystem.NutraStepperButton
 import com.nutra.app.core.designsystem.NutraTheme
+import com.nutra.app.core.designsystem.nutraChartScrub
 import com.nutra.app.domain.model.GoalType
 import com.nutra.app.domain.model.WeightTrendPoint
 import com.nutra.app.domain.usecase.BodyMetricBounds
@@ -101,18 +100,27 @@ private val WeightCursorDashEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 
 private fun computeWeightXFractions(points: ImmutableList<WeightTrendPoint>): FloatArray {
     val count = points.size
     if (count <= 1) return FloatArray(count)
-    val dates = points.map { runCatching { LocalDate.parse(it.dateIso) }.getOrNull() }
-    val firstDate = dates.firstOrNull()
-    val lastDate = dates.lastOrNull()
-    val totalDays = if (firstDate != null && lastDate != null) {
-        ChronoUnit.DAYS.between(firstDate, lastDate)
-    } else {
-        0L
+    val epochDays = LongArray(count)
+    var allValid = true
+    for (idx in 0 until count) {
+        val precomputed = points[idx].epochDay
+        if (precomputed != 0L) {
+            epochDays[idx] = precomputed
+        } else {
+            val parsed = runCatching { LocalDate.parse(points[idx].dateIso).toEpochDay() }.getOrNull()
+            if (parsed == null) {
+                allValid = false
+                break
+            }
+            epochDays[idx] = parsed
+        }
     }
-    return if (totalDays > 0L && dates.all { it != null }) {
+    val totalDays = if (allValid) epochDays[count - 1] - epochDays[0] else 0L
+    return if (allValid && totalDays > 0L) {
+        val firstDay = epochDays[0]
+        val denom = totalDays.toFloat()
         FloatArray(count) { idx ->
-            val days = ChronoUnit.DAYS.between(firstDate!!, dates[idx]!!)
-            (days.toFloat() / totalDays.toFloat()).coerceIn(0f, 1f)
+            ((epochDays[idx] - firstDay).toFloat() / denom).coerceIn(0f, 1f)
         }
     } else {
         FloatArray(count) { idx -> idx.toFloat() / (count - 1).toFloat() }
@@ -603,51 +611,19 @@ private fun WeightTrendCanvas(
     scrubbedIndexState: State<Int?>,
     onScrub: (Int?) -> Unit,
 ) {
-    val haptic = LocalHapticFeedback.current
-    val latestOnScrub by rememberUpdatedState(onScrub)
+    val padPx = with(LocalDensity.current) { 8.dp.toPx() }
     val xFractions = remember(points) { computeWeightXFractions(points) }
 
     Spacer(
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(points, xFractions) {
-                val padPx = 8.dp.toPx()
-                detectTapGestures { offset ->
-                    if (points.size < 2) return@detectTapGestures
-                    val idx = resolveNearestXIndex(offset.x, size.width, padPx, xFractions)
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    latestOnScrub(if (scrubbedIndexState.value == idx) null else idx)
-                }
-            }
-            .pointerInput(points, xFractions) {
-                val padPx = 8.dp.toPx()
-                var lastDraggedIndex = -1
-                detectHorizontalDragGestures(
-                    onDragStart = { offset ->
-                        if (points.size < 2) return@detectHorizontalDragGestures
-                        val idx = resolveNearestXIndex(offset.x, size.width, padPx, xFractions)
-                        lastDraggedIndex = idx
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        latestOnScrub(idx)
-                    },
-                    onHorizontalDrag = { change, _ ->
-                        if (points.size < 2) return@detectHorizontalDragGestures
-                        change.consume()
-                        val idx = resolveNearestXIndex(change.position.x, size.width, padPx, xFractions)
-                        if (idx != lastDraggedIndex) {
-                            lastDraggedIndex = idx
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            latestOnScrub(idx)
-                        }
-                    },
-                    onDragEnd = {
-                        lastDraggedIndex = -1
-                    },
-                    onDragCancel = {
-                        lastDraggedIndex = -1
-                    },
-                )
-            }
+            .nutraChartScrub(
+                scrubbedIndexState = scrubbedIndexState,
+                resolveIndex = { touchX, widthPx ->
+                    if (points.size < 2) null else resolveNearestXIndex(touchX, widthPx, padPx, xFractions)
+                },
+                onScrub = onScrub,
+            )
             .drawWithCache {
                 val range = (maxY - minY).coerceAtLeast(0.5f)
                 val padX = 8.dp.toPx()

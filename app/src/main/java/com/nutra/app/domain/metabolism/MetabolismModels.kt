@@ -2,6 +2,7 @@ package com.nutra.app.domain.metabolism
 
 import androidx.compose.runtime.Immutable
 import com.nutra.app.domain.model.MacroGoals
+import kotlinx.collections.immutable.ImmutableList
 
 enum class DayIntakeValidity {
     COMPLETE,
@@ -96,7 +97,7 @@ data class PlateauAssessment(
     val stallDurationDays: Int,
     val headline: String,
     val explanation: String,
-    val factors: List<PlateauFactor>,
+    val factors: ImmutableList<PlateauFactor>,
     val recommendsWaiting: Boolean,
 )
 
@@ -139,8 +140,8 @@ data class MetabolismAnalysisResult(
     val activeDailyCalorieGoal: Int,
     val targetWeightKg: Float,
     val dataQuality: DataQualityReport,
-    val tdeeHistory: List<TdeeHistoryPoint>,
-    val projectionCurve: List<WeightProjectionPoint>,
+    val tdeeHistory: ImmutableList<TdeeHistoryPoint>,
+    val projectionCurve: ImmutableList<WeightProjectionPoint>,
     val targetEta: TargetEtaRange?,
     val plateauAssessment: PlateauAssessment,
     val calorieProposal: CalorieTargetProposal?,

@@ -21,6 +21,12 @@ import com.nutra.app.domain.model.SmartComboSuggestion
 import com.nutra.app.domain.repository.NutritionRepository
 import com.nutra.app.domain.usecase.ContextualMealRankerAndComboEngine
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableSet
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentSetOf
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.collections.immutable.toImmutableSet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
@@ -76,7 +82,7 @@ data class DashboardUiState(
         meals = MealType.entries.map { MealSummary(it, emptyList()) },
         waterMl = 0,
     ),
-    val expandedMeals: Set<MealType> = emptySet(),
+    val expandedMeals: ImmutableSet<MealType> = persistentSetOf(),
     val activeLoggingMealType: MealType? = null,
     val editingLogItem: MealLogItem? = null,
     val lastDeletedItem: MealLogItem? = null,
@@ -92,8 +98,8 @@ data class LoggingSheetUiState(
     val favoritesOnly: Boolean = false,
     val isSearchActive: Boolean = false,
     val isCatalogLoading: Boolean = true,
-    val rankedFoods: List<FoodItem> = emptyList(),
-    val smartCombos: List<SmartComboSuggestion> = emptyList(),
+    val rankedFoods: ImmutableList<FoodItem> = persistentListOf(),
+    val smartCombos: ImmutableList<SmartComboSuggestion> = persistentListOf(),
     val hasStrictDietaryGuardrail: Boolean = false,
     val selectedFoodForPortion: FoodItem? = null,
     val customFoodDraft: CustomFoodDraft = CustomFoodDraft(),
@@ -107,8 +113,8 @@ data class LoggingSheetUiState(
 private data class CatalogAndCombosState(
     val isSearchActive: Boolean = false,
     val isCatalogLoading: Boolean = true,
-    val rankedFoods: List<FoodItem> = emptyList(),
-    val smartCombos: List<SmartComboSuggestion> = emptyList(),
+    val rankedFoods: ImmutableList<FoodItem> = persistentListOf(),
+    val smartCombos: ImmutableList<SmartComboSuggestion> = persistentListOf(),
 )
 
 private data class DashboardBannerState(
@@ -155,11 +161,11 @@ class DashboardViewModel @Inject constructor(
     private val isWeekCalendarVisibleFlow = MutableStateFlow(
         savedStateHandle.get<Boolean>(KEY_WEEK_CALENDAR_VISIBLE) ?: false,
     )
-    private val expandedMealsFlow = MutableStateFlow<Set<MealType>>(
+    private val expandedMealsFlow = MutableStateFlow<ImmutableSet<MealType>>(
         savedStateHandle.get<List<String>>(KEY_EXPANDED_MEALS)
             ?.mapNotNull { MEAL_TYPE_BY_NAME[it] }
-            ?.toSet()
-            ?: emptySet(),
+            ?.toImmutableSet()
+            ?: persistentSetOf(),
     )
     private val bannerStateFlow = MutableStateFlow(DashboardBannerState())
     private val modalStateFlow = MutableStateFlow(LoggingModalInternalState())
@@ -306,8 +312,8 @@ class DashboardViewModel @Inject constructor(
                 ) { foods, stats, query, (category, favoritesOnly) ->
                     val isSearchActive = query.isNotBlank()
                     when {
-                        foods == null -> Triple(isSearchActive, true, emptyList())
-                        foods.isEmpty() -> Triple(isSearchActive, false, emptyList())
+                        foods == null -> Triple(isSearchActive, true, persistentListOf())
+                        foods.isEmpty() -> Triple(isSearchActive, false, persistentListOf())
                         else -> {
                             val sourceFoods = if (favoritesOnly) {
                                 foods.filter { it.isFavorite }
@@ -320,7 +326,7 @@ class DashboardViewModel @Inject constructor(
                                 mealType = activeMeal,
                                 query = query,
                                 selectedCategory = if (favoritesOnly) FoodCategory.ALL else category,
-                            )
+                            ).toImmutableList()
                             Triple(isSearchActive, false, ranked)
                         }
                     }
@@ -332,6 +338,14 @@ class DashboardViewModel @Inject constructor(
                     }
                     .distinctUntilChanged()
 
+                // Coalesce simultaneous Room meal_logs invalidations (today summary + recent history) into 1 pass.
+                val coalescedMealLogsForCombosFlow = combine(
+                    currentMealItemsForMealFlow,
+                    cachedRecentLogsFlow,
+                ) { currentMealItems, logs ->
+                    currentMealItems to logs
+                }.debounce(16L).distinctUntilChanged()
+
                 val showCombosEligibilityFlow = combine(
                     debouncedSearchQueryFlow,
                     selectedCategoryFilterFlow,
@@ -341,17 +355,16 @@ class DashboardViewModel @Inject constructor(
 
                 val combosFlow = showCombosEligibilityFlow.flatMapLatest { eligible ->
                     if (!eligible) {
-                        flowOf(emptyList())
+                        flowOf(persistentListOf())
                     } else {
                         combine(
-                            currentMealItemsForMealFlow,
-                            cachedRecentLogsFlow,
+                            coalescedMealLogsForCombosFlow,
                             cachedFoodsFlow,
                             dietaryProfileFlow,
                             feedbackByKeyFlow,
-                        ) { currentMealItems, logs, foods, dietaryProfile, feedbackByKey ->
+                        ) { (currentMealItems, logs), foods, dietaryProfile, feedbackByKey ->
                             if (foods.isNullOrEmpty()) {
-                                emptyList()
+                                persistentListOf()
                             } else {
                                 rankerAndComboEngine.buildSmartComboSuggestions(
                                     mealType = activeMeal,
@@ -360,7 +373,7 @@ class DashboardViewModel @Inject constructor(
                                     catalogFoods = foods,
                                     dietaryProfile = dietaryProfile,
                                     feedbackByKey = feedbackByKey,
-                                )
+                                ).toImmutableList()
                             }
                         }.flowOn(Dispatchers.Default)
                     }
@@ -371,7 +384,7 @@ class DashboardViewModel @Inject constructor(
                         isSearchActive = isSearchActive,
                         isCatalogLoading = isCatalogLoading,
                         rankedFoods = rankedFoods,
-                        smartCombos = if (isCatalogLoading) emptyList() else smartCombos,
+                        smartCombos = if (isCatalogLoading) persistentListOf() else smartCombos,
                     )
                 }.onEach { snapshot ->
                     lastCatalogAndCombos = snapshot
@@ -413,7 +426,7 @@ class DashboardViewModel @Inject constructor(
 
     private fun updateExpandedMeals(transform: (Set<MealType>) -> Set<MealType>) {
         expandedMealsFlow.update { current ->
-            val next = transform(current)
+            val next = transform(current).toImmutableSet()
             savedStateHandle[KEY_EXPANDED_MEALS] = ArrayList(next.map { it.name })
             next
         }

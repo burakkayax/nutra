@@ -305,8 +305,7 @@ data class MealLogItem(
     val timestampMillis: Long,
     val baseUnit: String = "g",
 ) {
-    @Transient
-    val formattedQuantity: String = run {
+    val formattedQuantity: String by lazy(LazyThreadSafetyMode.NONE) {
         val unitSuffix = ServingUnitLabels.normalizedBaseUnit(baseUnit)
         val safeGrams = if (totalGrams.isFinite() && totalGrams > 0f) totalGrams.roundToInt() else 0
         val safeMult = if (multiplier.isFinite() && multiplier > 0f) multiplier else 1f
@@ -577,6 +576,7 @@ data class WeightTrendPoint(
     val dateIso: String,
     val rawWeightKg: Float,
     val emaTrendKg: Float,
+    val epochDay: Long = 0L,
 )
 
 @Immutable

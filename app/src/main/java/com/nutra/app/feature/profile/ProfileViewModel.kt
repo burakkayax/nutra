@@ -29,12 +29,16 @@ import com.nutra.app.domain.usecase.MacroGoalBounds
 import com.nutra.app.domain.usecase.NutritionCalculatorUseCase
 import com.nutra.app.domain.usecase.TurkishTextNormalizer
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -100,7 +104,7 @@ data class ProfileFeedback(
 data class ProfileUiState(
     val isLoading: Boolean = true,
     val profile: UserProfile = UserProfile(),
-    val dislikedFoods: List<FoodFeedbackRecord> = emptyList(),
+    val dislikedFoods: ImmutableList<FoodFeedbackRecord> = persistentListOf(),
     val isExportingBackup: Boolean = false,
     val isImportingBackup: Boolean = false,
     val pendingImportReport: BackupValidationReport? = null,
@@ -184,8 +188,10 @@ class ProfileViewModel @Inject constructor(
         .map { list ->
             list.filter { it.status == FoodFeedbackStatus.DISLIKED }
                 .sortedBy { TurkishTextNormalizer.normalize(it.foodName) }
+                .toImmutableList()
         }
         .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
 
     val uiState: StateFlow<ProfileUiState> = combine(
         preferencesDataStore.userProfileFlow,

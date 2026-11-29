@@ -10,8 +10,11 @@ import com.nutra.app.domain.model.MealType
 import com.nutra.app.domain.model.ServingUnit
 import com.nutra.app.domain.model.ServingUnitLabels
 import com.nutra.app.domain.usecase.TurkishTextNormalizer
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromStream
 import java.io.InputStream
 
 @Serializable
@@ -129,27 +132,114 @@ object TurkishFoodSeedCatalog {
     val initialFoods: List<FoodItem>
         get() = loadRecords(context = null).map { it.item }
 
-    fun toEntities(context: Context? = null): List<FoodItemEntity> =
-        loadRecords(context).map { record ->
-            FoodItemEntity.fromDomain(record.item, record.normalizedSearchText)
+    fun toEntities(context: Context? = null): List<FoodItemEntity> {
+        cachedRecords?.let { records ->
+            return records.map { record ->
+                FoodItemEntity.fromDomain(record.item, record.normalizedSearchText)
+            }
         }
+        // Stream-parse directly to Room entities without populating cachedRecords or intermediate FoodItem graphs.
+        val payload = decodeCatalogPayload(context)
+        val version = payload.catalogVersion.coerceAtLeast(CURRENT_CATALOG_VERSION)
+        return payload.foods.map { dto -> toEntityDirect(dto, version) }
+    }
 
     fun releaseCache() {
         cachedRecords = null
     }
 
+    @OptIn(ExperimentalSerializationApi::class)
+    private fun decodeCatalogPayload(context: Context?): SeedCatalogPayloadDto =
+        openCatalogStream(context)?.buffered()?.use { stream ->
+            catalogJson.decodeFromStream<SeedCatalogPayloadDto>(stream)
+        } ?: error("Besin kataloğu asset dosyası bulunamadı: $CATALOG_ASSET_NAME")
+
     private fun loadRecords(context: Context?): List<SeedCatalogRecord> {
         cachedRecords?.let { return it }
         synchronized(this) {
             cachedRecords?.let { return it }
-            val rawJson = openCatalogStream(context)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-                ?: error("Besin kataloğu asset dosyası bulunamadı: $CATALOG_ASSET_NAME")
-            val payload = catalogJson.decodeFromString<SeedCatalogPayloadDto>(rawJson)
+            val payload = decodeCatalogPayload(context)
             val version = payload.catalogVersion.coerceAtLeast(CURRENT_CATALOG_VERSION)
             val parsed = payload.foods.map { dto -> toRecord(dto, version) }
             cachedRecords = parsed
             return parsed
         }
+    }
+
+    private fun buildNormalizedSearch(dto: SeedFoodDto): String {
+        val searchParts = buildString(128) {
+            append(dto.name)
+            if (!dto.brand.isNullOrBlank()) {
+                append(' ')
+                append(dto.brand)
+            }
+            if (dto.searchKeywords.isNotBlank()) {
+                append(' ')
+                append(dto.searchKeywords)
+            }
+            if (dto.code.isNotBlank()) {
+                append(' ')
+                append(dto.code)
+            }
+        }
+        return TurkishTextNormalizer.normalize(searchParts)
+    }
+
+    private fun toEntityDirect(dto: SeedFoodDto, catalogVersion: Int): FoodItemEntity {
+        val category = CATEGORY_BY_NAME[dto.category] ?: FoodCategory.HOME_COOKED
+        val baseUnit = ServingUnitLabels.normalizedBaseUnit(dto.baseUnit)
+        val preferredMealsCsv = dto.preferredMeals
+            .mapNotNull { MEAL_BY_NAME[it] }
+            .distinct()
+            .joinToString(",") { it.name }
+        val alternateUnitsJson = if (dto.alternateUnits.isEmpty()) {
+            "[]"
+        } else {
+            catalogJson.encodeToString(dto.alternateUnits.map { ServingUnit(label = it.l, grams = it.g) })
+        }
+        val normalizedSearch = buildNormalizedSearch(dto)
+        val allergensCsv = dto.allergens
+            .mapNotNull { ALLERGEN_BY_NAME[it.trim().uppercase()] }
+            .distinct()
+            .sortedBy { it.name }
+            .joinToString(",") { it.name }
+        val dietFlagsMask = FoodDietFlags.fromTokens(dto.dietFlags).toBitmask()
+
+        return FoodItemEntity(
+            name = dto.name,
+            subtitle = dto.subtitle,
+            normalizedSearchText = normalizedSearch,
+            category = category.name,
+            caloriesPer100g = dto.kcal.coerceAtLeast(0),
+            proteinPer100g = dto.protein.coerceAtLeast(0f),
+            carbsPer100g = dto.carbs.coerceAtLeast(0f),
+            fatPer100g = dto.fat.coerceAtLeast(0f),
+            defaultUnitLabel = dto.defaultUnitLabel,
+            defaultUnitGrams = dto.defaultUnitGrams.coerceAtLeast(1f),
+            alternateUnitsJson = alternateUnitsJson,
+            preferredMealTypesCsv = preferredMealsCsv,
+            barcode = dto.barcode?.takeIf { it.isNotBlank() },
+            isFavorite = dto.isFavorite,
+            isCustom = false,
+            catalogCode = dto.code.takeIf { it.isNotBlank() },
+            brand = dto.brand?.takeIf { it.isNotBlank() },
+            baseUnit = baseUnit,
+            saturatedFatPer100g = dto.saturatedFat,
+            sugarPer100g = dto.sugar,
+            fiberPer100g = dto.fiber,
+            saltPer100g = dto.salt,
+            sodiumMgPer100g = dto.sodiumMg,
+            calciumMgPer100g = dto.calciumMg,
+            potassiumMgPer100g = dto.potassiumMg,
+            ironMgPer100g = dto.ironMg,
+            vitaminCMgPer100g = dto.vitaminCMg,
+            preparationState = dto.preparationState?.takeIf { it.isNotBlank() },
+            allergensCsv = allergensCsv,
+            dietFlagsMask = dietFlagsMask,
+            allergenVerified = true,
+            customUid = null,
+            catalogVersion = catalogVersion,
+        )
     }
 
     private fun openCatalogStream(context: Context?): InputStream? {
@@ -167,24 +257,7 @@ object TurkishFoodSeedCatalog {
         val preferredMeals = dto.preferredMeals.mapNotNull { MEAL_BY_NAME[it] }.toSet()
         val alternates = dto.alternateUnits.map { ServingUnit(label = it.l, grams = it.g) }
         val normalizedName = TurkishTextNormalizer.normalize(dto.name)
-        // Only index food-intrinsic tokens (name, brand, searchKeywords, code) —
-        // never category titles or broad subtitles that cause cross-allergen contamination.
-        val searchParts = buildString(128) {
-            append(dto.name)
-            if (!dto.brand.isNullOrBlank()) {
-                append(' ')
-                append(dto.brand)
-            }
-            if (dto.searchKeywords.isNotBlank()) {
-                append(' ')
-                append(dto.searchKeywords)
-            }
-            if (dto.code.isNotBlank()) {
-                append(' ')
-                append(dto.code)
-            }
-        }
-        val normalizedSearch = TurkishTextNormalizer.normalize(searchParts)
+        val normalizedSearch = buildNormalizedSearch(dto)
         val allergens = dto.allergens.mapNotNull { ALLERGEN_BY_NAME[it.trim().uppercase()] }.toSet()
         val dietFlags = FoodDietFlags.fromTokens(dto.dietFlags)
 

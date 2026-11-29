@@ -5,6 +5,7 @@ import com.nutra.app.domain.model.AllergenTag
 import com.nutra.app.domain.model.ComboFoodEntry
 import com.nutra.app.domain.model.FoodItem
 import com.nutra.app.domain.model.MealType
+import kotlinx.collections.immutable.ImmutableList
 import kotlin.math.roundToInt
 
 enum class MealRole {
@@ -113,7 +114,7 @@ data class UserEatingProfile(
     val mealCalorieShares: Map<MealType, Float>,
     val coOccurrencePairs: Map<Long, Set<Long>>,
     val mealCoOccurrencePairs: Map<MealType, Map<Long, List<Long>>> = emptyMap(),
-    val micronutrientSignals: List<MicronutrientSignal>,
+    val micronutrientSignals: ImmutableList<MicronutrientSignal>,
 )
 
 enum class MealBudgetMode {
@@ -221,14 +222,14 @@ data class MealRecommendation(
     val mealType: MealType,
     val title: String,
     val styleTag: RecommendationStyleTag,
-    val items: List<RecommendedFoodPortion>,
+    val items: ImmutableList<RecommendedFoodPortion>,
     val totalCalories: Int,
     val totalProtein: Float,
     val totalCarbs: Float,
     val totalFat: Float,
-    val micronutrientHighlights: List<MicronutrientContribution>,
+    val micronutrientHighlights: ImmutableList<MicronutrientContribution>,
     val missingMicronutrientNote: String?,
-    val reasons: List<String>,
+    val reasons: ImmutableList<String>,
     val goalImpact: DailyGoalImpactPreview,
     val fitScore: Int, // 0..100
     val isPersonalized: Boolean,
@@ -239,14 +240,14 @@ data class IntelligenceReport(
     val mealType: MealType,
     val budget: MealBudget,
     val eatingProfile: UserEatingProfile,
-    val recommendations: List<MealRecommendation>,
+    val recommendations: ImmutableList<MealRecommendation>,
     val prioritizedMicronutrientNote: String?,
     val coldStartNote: String?,
 )
 
 @Immutable
 data class CustomPortionOptimizationResult(
-    val items: List<RecommendedFoodPortion>,
+    val items: ImmutableList<RecommendedFoodPortion>,
     val totalCalories: Int,
     val totalProtein: Float,
     val totalCarbs: Float,

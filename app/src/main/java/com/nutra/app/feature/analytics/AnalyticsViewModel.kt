@@ -21,6 +21,9 @@ import com.nutra.app.domain.repository.NutritionRepository
 import com.nutra.app.domain.usecase.BodyMetricBounds
 import com.nutra.app.domain.usecase.WeightTrendCalculator
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -67,7 +70,7 @@ data class AnalyticsUiState(
     val isLoading: Boolean = true,
     val todayIso: String = LocalDate.now().toString(),
     val selectedRange: AnalyticsRangeOption = AnalyticsRangeOption.DAYS_7,
-    val dailyPoints: List<DailyAnalyticsPoint> = emptyList(),
+    val dailyPoints: ImmutableList<DailyAnalyticsPoint> = persistentListOf(),
     val averageCalories: Int = 0,
     val loggedCalorieDaysCount: Int = 0,
     val averageWaterMl: Int = 0,
@@ -75,7 +78,7 @@ data class AnalyticsUiState(
     val averageProteinGrams: Float = 0f,
     val averageCarbsGrams: Float = 0f,
     val averageFatGrams: Float = 0f,
-    val weightTrendPoints: List<WeightTrendPoint> = emptyList(),
+    val weightTrendPoints: ImmutableList<WeightTrendPoint> = persistentListOf(),
     val latestRecordedWeightKg: Float? = null,
     val hasAnyWeightHistory: Boolean = false,
     val profile: AnalyticsProfileSlice = AnalyticsProfileSlice(),
@@ -85,7 +88,7 @@ data class AnalyticsUiState(
 )
 
 internal data class AnalyticsRangeSummary(
-    val points: List<DailyAnalyticsPoint>,
+    val points: ImmutableList<DailyAnalyticsPoint>,
     val averageCalories: Int,
     val loggedCalorieDaysCount: Int = 0,
     val averageWaterMl: Int,
@@ -98,7 +101,7 @@ internal data class AnalyticsRangeSummary(
 )
 
 internal data class WeightRangeSummary(
-    val pointsInRange: List<WeightTrendPoint>,
+    val pointsInRange: ImmutableList<WeightTrendPoint>,
     val latestRecordedWeightKg: Float?,
     val hasAnyHistory: Boolean,
     val option: AnalyticsRangeOption = AnalyticsRangeOption.DAYS_7,
@@ -136,7 +139,7 @@ internal fun summarizeAnalyticsRange(
         }
     }
     return AnalyticsRangeSummary(
-        points = points,
+        points = points.toImmutableList(),
         averageCalories = if (calCount == 0) 0 else (calSum.toFloat() / calCount).roundToInt(),
         loggedCalorieDaysCount = calCount,
         averageWaterMl = if (waterCount == 0) 0 else (waterSum.toFloat() / waterCount).roundToInt(),
@@ -158,7 +161,7 @@ internal fun filterWeightTrendForRange(
     val startIso = endDate.minusDays((option.days - 1).toLong()).toString()
     val endIso = endDate.toString()
     return WeightRangeSummary(
-        pointsInRange = allTrendPoints.filter { it.dateIso in startIso..endIso },
+        pointsInRange = allTrendPoints.filter { it.dateIso in startIso..endIso }.toImmutableList(),
         latestRecordedWeightKg = allTrendPoints.lastOrNull()?.rawWeightKg,
         hasAnyHistory = allTrendPoints.isNotEmpty(),
         option = option,
@@ -239,13 +242,14 @@ class AnalyticsViewModel @Inject constructor(
         )
 
     /** All recorded weight measurements ordered newest-first for WeightHistoryScreen. */
-    val allWeightEntries: StateFlow<List<WeightEntry>> = sharedWeightEntriesFlow
-        .map { entries -> entries.reversed() }
+    val allWeightEntries: StateFlow<ImmutableList<WeightEntry>> = sharedWeightEntriesFlow
+        .map { entries -> entries.reversed().toImmutableList() }
         .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(30_000),
-            initialValue = emptyList(),
+            initialValue = persistentListOf(),
         )
 
     private val allWeightTrendPointsFlow = sharedWeightEntriesFlow

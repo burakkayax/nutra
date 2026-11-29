@@ -5,6 +5,7 @@ import com.nutra.app.domain.model.FoodCategory
 import com.nutra.app.domain.model.SmartComboSuggestion
 import com.nutra.app.feature.dashboard.DashboardUiState
 import com.nutra.app.feature.dashboard.LoggingSheetUiState
+import kotlinx.collections.immutable.persistentListOf
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -44,23 +45,23 @@ class DashboardUiStateTest {
         )
 
         assertFalse(LoggingSheetUiState().shouldShowSmartCombos)
-        assertTrue(LoggingSheetUiState(smartCombos = listOf(sampleCombo)).shouldShowSmartCombos)
+        assertTrue(LoggingSheetUiState(smartCombos = persistentListOf(sampleCombo)).shouldShowSmartCombos)
         assertFalse(
             LoggingSheetUiState(
                 isSearchActive = true,
-                smartCombos = listOf(sampleCombo),
+                smartCombos = persistentListOf(sampleCombo),
             ).shouldShowSmartCombos,
         )
         assertFalse(
             LoggingSheetUiState(
                 selectedCategory = FoodCategory.BREAKFAST,
-                smartCombos = listOf(sampleCombo),
+                smartCombos = persistentListOf(sampleCombo),
             ).shouldShowSmartCombos,
         )
         assertFalse(
             LoggingSheetUiState(
                 favoritesOnly = true,
-                smartCombos = listOf(sampleCombo),
+                smartCombos = persistentListOf(sampleCombo),
             ).shouldShowSmartCombos,
         )
     }

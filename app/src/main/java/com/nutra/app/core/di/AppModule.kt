@@ -162,15 +162,19 @@ object AppModule {
             object : RoomDatabase.Callback() {
                 override fun onCreate(db: SupportSQLiteDatabase) {
                     super.onCreate(db)
-                    val entities = TurkishFoodSeedCatalog.toEntities(context)
-                    db.beginTransactionNonExclusive()
                     try {
-                        for (entity in entities) {
-                            db.insert("food_items", SQLiteDatabase.CONFLICT_REPLACE, entity.toContentValues())
+                        val entities = TurkishFoodSeedCatalog.toEntities(context)
+                        db.beginTransactionNonExclusive()
+                        try {
+                            for (entity in entities) {
+                                db.insert("food_items", SQLiteDatabase.CONFLICT_REPLACE, entity.toContentValues())
+                            }
+                            db.setTransactionSuccessful()
+                        } finally {
+                            db.endTransaction()
                         }
-                        db.setTransactionSuccessful()
                     } finally {
-                        db.endTransaction()
+                        TurkishFoodSeedCatalog.releaseCache()
                     }
                 }
             },

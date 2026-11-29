@@ -1,8 +1,6 @@
 package com.nutra.app.feature.metabolism
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,8 +51,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
@@ -78,6 +75,7 @@ import com.nutra.app.core.designsystem.NutraSnackbarTone
 import com.nutra.app.core.designsystem.NutraStickyScreenHeader
 import com.nutra.app.core.designsystem.NutraStickySubScreenHeaderTopReservedPadding
 import com.nutra.app.core.designsystem.NutraTheme
+import com.nutra.app.core.designsystem.nutraChartScrub
 import com.nutra.app.core.designsystem.rememberAccessibleSnackbarTimeout
 import com.nutra.app.core.designsystem.rememberHeaderCollapseFraction
 import com.nutra.app.core.designsystem.rememberSkeletonPulseAlpha
@@ -87,7 +85,6 @@ import com.nutra.app.domain.metabolism.MetabolismGuardrailState
 import com.nutra.app.domain.metabolism.TdeeHistoryPoint
 import com.nutra.app.domain.metabolism.WeightProjectionPoint
 import kotlinx.collections.immutable.ImmutableList
-import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -492,9 +489,8 @@ fun MetabolismDetailScreen(
 
                 // 4. Interactive TDEE & Calorie Intake Over Time Chart
                 item(key = "tdee_history_chart", contentType = "tdee_chart") {
-                    val immutableHistory = remember(analysis.tdeeHistory) { analysis.tdeeHistory.toImmutableList() }
                     TdeeHistoryChartCard(
-                        history = immutableHistory,
+                        history = analysis.tdeeHistory,
                         todayIso = analysis.analysisDateIso,
                     )
                 }
@@ -859,10 +855,7 @@ private fun TdeeHistoryChartCanvas(
     onScrub: (Int?) -> Unit,
 ) {
     val colors = NutraTheme.colors
-    val haptic = LocalHapticFeedback.current
-    val latestOnScrub by rememberUpdatedState(onScrub)
-    val latestCount by rememberUpdatedState(history.size)
-    val latestScrubbed by rememberUpdatedState(scrubbedIndexState)
+    val padXPx = with(LocalDensity.current) { 10.dp.toPx() }
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -887,41 +880,13 @@ private fun TdeeHistoryChartCanvas(
                     }
                 }
             }
-            .pointerInput(Unit) {
-                val padX = 10.dp.toPx()
-                detectTapGestures { offset ->
-                    val count = latestCount
-                    if (count <= 0) return@detectTapGestures
-                    val idx = metabolismChartIndexForX(offset.x, size.width, padX, count)
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    latestOnScrub(if (latestScrubbed.value == idx) null else idx)
-                }
-            }
-            .pointerInput(Unit) {
-                val padX = 10.dp.toPx()
-                var lastIdx = -1
-                detectHorizontalDragGestures(
-                    onDragStart = { offset ->
-                        val count = latestCount
-                        if (count <= 0) return@detectHorizontalDragGestures
-                        val idx = metabolismChartIndexForX(offset.x, size.width, padX, count)
-                        lastIdx = idx
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        latestOnScrub(idx)
-                    },
-                    onHorizontalDrag = { change, _ ->
-                        change.consume()
-                        val count = latestCount
-                        if (count <= 0) return@detectHorizontalDragGestures
-                        val idx = metabolismChartIndexForX(change.position.x, size.width, padX, count)
-                        if (idx != lastIdx) {
-                            lastIdx = idx
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            latestOnScrub(idx)
-                        }
-                    },
-                )
-            }
+            .nutraChartScrub(
+                scrubbedIndexState = scrubbedIndexState,
+                resolveIndex = { touchX, widthPx ->
+                    if (history.isEmpty()) null else metabolismChartIndexForX(touchX, widthPx, padXPx, history.size)
+                },
+                onScrub = onScrub,
+            )
             .drawWithCache {
                 val padX = 10.dp.toPx()
                 val padY = 10.dp.toPx()
@@ -1040,9 +1005,8 @@ private fun DynamicWeightProjectionCard(
                 (lo - pad) to (hi + pad)
             }
 
-            val immutableCurve = remember(curve) { curve.toImmutableList() }
             ProjectionChartCanvas(
-                curve = immutableCurve,
+                curve = curve,
                 todayIso = analysis.analysisDateIso,
                 targetWeight = targetWeight,
                 minY = minY,
@@ -1165,10 +1129,7 @@ private fun ProjectionChartCanvas(
     onScrub: (Int?) -> Unit,
 ) {
     val colors = NutraTheme.colors
-    val haptic = LocalHapticFeedback.current
-    val latestOnScrub by rememberUpdatedState(onScrub)
-    val latestCount by rememberUpdatedState(curve.size)
-    val latestScrubbed by rememberUpdatedState(scrubbedIndexState)
+    val padXPx = with(LocalDensity.current) { 10.dp.toPx() }
     val referenceToday = remember(todayIso) {
         runCatching { java.time.LocalDate.parse(todayIso) }.getOrElse { java.time.LocalDate.now() }
     }
@@ -1196,41 +1157,13 @@ private fun ProjectionChartCanvas(
                     }
                 }
             }
-            .pointerInput(Unit) {
-                val padX = 10.dp.toPx()
-                detectTapGestures { offset ->
-                    val count = latestCount
-                    if (count <= 0) return@detectTapGestures
-                    val idx = metabolismChartIndexForX(offset.x, size.width, padX, count)
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    latestOnScrub(if (latestScrubbed.value == idx) null else idx)
-                }
-            }
-            .pointerInput(Unit) {
-                val padX = 10.dp.toPx()
-                var lastIdx = -1
-                detectHorizontalDragGestures(
-                    onDragStart = { offset ->
-                        val count = latestCount
-                        if (count <= 0) return@detectHorizontalDragGestures
-                        val idx = metabolismChartIndexForX(offset.x, size.width, padX, count)
-                        lastIdx = idx
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        latestOnScrub(idx)
-                    },
-                    onHorizontalDrag = { change, _ ->
-                        change.consume()
-                        val count = latestCount
-                        if (count <= 0) return@detectHorizontalDragGestures
-                        val idx = metabolismChartIndexForX(change.position.x, size.width, padX, count)
-                        if (idx != lastIdx) {
-                            lastIdx = idx
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            latestOnScrub(idx)
-                        }
-                    },
-                )
-            }
+            .nutraChartScrub(
+                scrubbedIndexState = scrubbedIndexState,
+                resolveIndex = { touchX, widthPx ->
+                    if (curve.isEmpty()) null else metabolismChartIndexForX(touchX, widthPx, padXPx, curve.size)
+                },
+                onScrub = onScrub,
+            )
             .drawWithCache {
                 val padX = 10.dp.toPx()
                 val padY = 10.dp.toPx()

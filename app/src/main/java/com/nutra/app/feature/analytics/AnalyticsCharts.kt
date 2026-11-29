@@ -10,8 +10,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,9 +44,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
@@ -69,6 +64,7 @@ import com.nutra.app.core.designsystem.NutraEmptyState
 import com.nutra.app.core.designsystem.NutraFormatters
 import com.nutra.app.core.designsystem.NutraIcons
 import com.nutra.app.core.designsystem.NutraTheme
+import com.nutra.app.core.designsystem.nutraChartScrub
 import com.nutra.app.domain.model.DailyAnalyticsPoint
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.flow.StateFlow
@@ -589,8 +585,6 @@ private fun BarChartCanvas(
     colors: NutraColors,
     onScrub: (Int?) -> Unit,
 ) {
-    val haptic = LocalHapticFeedback.current
-    val latestOnScrub by rememberUpdatedState(onScrub)
     val subtleTertiary = remember(colors.textTertiary) { colors.textTertiary.copy(alpha = 0.45f) }
     val textMeasurer = rememberTextMeasurer()
     val typography = NutraTheme.typography
@@ -604,42 +598,13 @@ private fun BarChartCanvas(
     Spacer(
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(points.size) {
-                detectTapGestures { offset ->
-                    if (points.isEmpty()) return@detectTapGestures
-                    val idx = resolveBarIndex(offset.x, size.width, points.size)
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    latestOnScrub(if (scrubbedIndexState.value == idx) null else idx)
-                }
-            }
-            .pointerInput(points.size) {
-                var lastDraggedIndex = -1
-                detectHorizontalDragGestures(
-                    onDragStart = { offset ->
-                        if (points.isEmpty()) return@detectHorizontalDragGestures
-                        val idx = resolveBarIndex(offset.x, size.width, points.size)
-                        lastDraggedIndex = idx
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        latestOnScrub(idx)
-                    },
-                    onHorizontalDrag = { change, _ ->
-                        if (points.isEmpty()) return@detectHorizontalDragGestures
-                        change.consume()
-                        val idx = resolveBarIndex(change.position.x, size.width, points.size)
-                        if (idx != lastDraggedIndex) {
-                            lastDraggedIndex = idx
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            latestOnScrub(idx)
-                        }
-                    },
-                    onDragEnd = {
-                        lastDraggedIndex = -1
-                    },
-                    onDragCancel = {
-                        lastDraggedIndex = -1
-                    },
-                )
-            }
+            .nutraChartScrub(
+                scrubbedIndexState = scrubbedIndexState,
+                resolveIndex = { touchX, widthPx ->
+                    if (points.isEmpty()) null else resolveBarIndex(touchX, widthPx, points.size)
+                },
+                onScrub = onScrub,
+            )
             .drawWithCache {
                 val count = points.size
                 val targetY = size.height * (1f - (targetValue / maxChartValue).coerceIn(0f, 1f))

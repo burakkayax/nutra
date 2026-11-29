@@ -14,6 +14,8 @@ import com.nutra.app.domain.model.UserProfile
 import java.time.LocalDate
 import java.time.LocalTime
 import javax.inject.Inject
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -97,8 +99,9 @@ open class MealRecommendationEngine @Inject constructor(
         )
 
         val feedbackByKey = feedbackRecords.associateBy { it.foodKey }
+        val eligibilityMatcher = classifier.prepareEligibilityMatcher(profile.dietaryProfile, feedbackByKey)
         val allowed = classifiedAll.filter { cf ->
-            classifier.isAllowedByPreferences(cf, profile.dietaryProfile, feedbackByKey)
+            eligibilityMatcher.isEligible(cf)
         }
 
         // Identify active missing-data-safe micronutrient priorities (fiber low, sodium elevated, etc.)
@@ -138,7 +141,7 @@ open class MealRecommendationEngine @Inject constructor(
                 mealType = mealType,
                 budget = budget,
                 eatingProfile = eatingProfile,
-                recommendations = emptyList(),
+                recommendations = persistentListOf(),
                 prioritizedMicronutrientNote = prioritizedMicroNote,
                 coldStartNote = "Seçili alerjen/diyet filtreleriyle uyumlu yeterli besin bulunamadı. Profil → Beslenme tercihlerinden filtrelerini gözden geçirebilirsin.",
             )
@@ -239,7 +242,7 @@ open class MealRecommendationEngine @Inject constructor(
             mealType = mealType,
             budget = budget,
             eatingProfile = eatingProfile,
-            recommendations = selected,
+            recommendations = selected.toImmutableList(),
             prioritizedMicronutrientNote = prioritizedMicroNote,
             coldStartNote = coldStartNote,
         )
@@ -333,14 +336,14 @@ open class MealRecommendationEngine @Inject constructor(
 
         return recommendation.copy(
             styleTag = resolvedTag,
-            items = adjustedItems,
+            items = adjustedItems.toImmutableList(),
             totalCalories = cal,
             totalProtein = p,
             totalCarbs = c,
             totalFat = f,
-            micronutrientHighlights = microHighlights,
+            micronutrientHighlights = microHighlights.toImmutableList(),
             missingMicronutrientNote = missingNote,
-            reasons = updatedReasons,
+            reasons = updatedReasons.toImmutableList(),
             goalImpact = impact,
             fitScore = newFit,
         )
@@ -974,9 +977,9 @@ open class MealRecommendationEngine @Inject constructor(
             totalProtein = opt.totalProtein,
             totalCarbs = opt.totalCarbs,
             totalFat = opt.totalFat,
-            micronutrientHighlights = microHighlights,
+            micronutrientHighlights = microHighlights.toImmutableList(),
             missingMicronutrientNote = missingNote,
-            reasons = reasons,
+            reasons = reasons.toImmutableList(),
             goalImpact = impact,
             fitScore = opt.fitScore,
             isPersonalized = eatingProfile.maturity != HabitMaturity.NONE && (

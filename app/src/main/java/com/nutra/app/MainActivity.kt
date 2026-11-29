@@ -144,7 +144,6 @@ import com.nutra.app.feature.profile.ProfileScreen
 import com.nutra.app.feature.profile.ProfileViewModel
 import com.nutra.app.feature.profile.WaterReminderScreen
 import dagger.hilt.android.AndroidEntryPoint
-import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -753,11 +752,10 @@ fun NutraAppRoot(
                                 val analyticsState by analyticsViewModel.uiState.collectAsStateWithLifecycle()
                                 val allEntries by analyticsViewModel.allWeightEntries.collectAsStateWithLifecycle()
                                 val weightFeedback by analyticsViewModel.weightHistoryFeedback.collectAsStateWithLifecycle()
-                                val immutableEntries = remember(allEntries) { allEntries.toImmutableList() }
                                 val latestWeight = analyticsState.latestRecordedWeightKg
                                     ?: analyticsState.profile.currentWeightKg
                                 WeightHistoryScreen(
-                                    entries = immutableEntries,
+                                    entries = allEntries,
                                     todayIso = analyticsState.todayIso,
                                     targetWeightKg = analyticsState.profile.targetWeightKg,
                                     latestWeightKg = latestWeight,
@@ -863,14 +861,11 @@ fun NutraAppRoot(
                                             .background(colors.background),
                                     )
                                 } else {
-                                    val immutableDislikedFoods = remember(profileState.dislikedFoods) {
-                                        profileState.dislikedFoods.toImmutableList()
-                                    }
                                     val dietaryFeedback = profileState.feedback
                                         ?.takeIf { it.scope == ProfileFeedbackScope.DIETARY_PREFERENCES }
                                     DietaryPreferencesScreen(
                                         profile = profileState.profile,
-                                        dislikedFoods = immutableDislikedFoods,
+                                        dislikedFoods = profileState.dislikedFoods,
                                         onNavigateBack = { activeOverlay = null },
                                         onDietaryProfileChange = profileViewModel::updateDietaryProfile,
                                         onAdaptiveMetabolismEnabledChange = profileViewModel::updateAdaptiveMetabolismEnabled,

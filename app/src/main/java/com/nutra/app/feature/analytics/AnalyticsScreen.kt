@@ -150,9 +150,8 @@ fun AnalyticsScreen(
                         }
 
                         item(key = "calorie_chart", contentType = "calorie_chart") {
-                            val immutableDailyPoints = remember(uiState.dailyPoints) { uiState.dailyPoints.toImmutableList() }
                             HapticScrubbingCalorieChartCard(
-                                points = immutableDailyPoints,
+                                points = uiState.dailyPoints,
                                 todayIso = uiState.todayIso,
                                 scrubbedIndexFlow = viewModel.scrubbedDayIndex,
                                 targetCalories = uiState.profile.goals.calories,
@@ -195,9 +194,8 @@ fun AnalyticsScreen(
                         }
 
                         item(key = "weight_trend", contentType = "weight_trend") {
-                            val immutableWeightPoints = remember(uiState.weightTrendPoints) { uiState.weightTrendPoints.toImmutableList() }
                             WeightTrendBezierCard(
-                                points = immutableWeightPoints,
+                                points = uiState.weightTrendPoints,
                                 todayIso = uiState.todayIso,
                                 hasAnyWeightHistory = uiState.hasAnyWeightHistory,
                                 selectedRange = uiState.selectedRange,
@@ -210,9 +208,8 @@ fun AnalyticsScreen(
                         }
 
                         item(key = "water_chart", contentType = "water_chart") {
-                            val immutableDailyPoints = remember(uiState.dailyPoints) { uiState.dailyPoints.toImmutableList() }
                             HapticScrubbingWaterChartCard(
-                                points = immutableDailyPoints,
+                                points = uiState.dailyPoints,
                                 todayIso = uiState.todayIso,
                                 scrubbedIndexFlow = viewModel.scrubbedWaterIndex,
                                 targetWaterMl = uiState.profile.goals.waterMl,

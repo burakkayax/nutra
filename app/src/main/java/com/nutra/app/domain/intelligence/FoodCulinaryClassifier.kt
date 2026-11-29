@@ -40,23 +40,42 @@ class FoodCulinaryClassifier @Inject constructor(
         val snapshot = cacheSnapshot
         if (signature == snapshot.signature && snapshot.byKey.size == foods.size) {
             val out = ArrayList<ClassifiedFood>(foods.size)
-            var allHit = true
+            var allExact = true
+            var allReused = true
             for (food in foods) {
                 val c = snapshot.byKey[foodFeedbackKey(food)]
                 if (c != null && c.food == food) {
                     out.add(c)
+                } else if (c != null && c.food.copy(isFavorite = food.isFavorite) == food) {
+                    // Favorite toggle does not affect culinary role, edibility, allergens, or portion constraints
+                    out.add(c.copy(food = food))
+                    allExact = false
                 } else {
-                    allHit = false
+                    allReused = false
                     break
                 }
             }
-            if (allHit) return out
+            if (allReused) {
+                if (!allExact) {
+                    val refreshedMap = HashMap<String, ClassifiedFood>(out.size.coerceAtLeast(16))
+                    for (item in out) refreshedMap[item.feedbackKey] = item
+                    cacheSnapshot = CatalogCacheSnapshot(signature = signature, byKey = refreshedMap)
+                }
+                return out
+            }
         }
 
+        val prevByKey = snapshot.byKey
         val classified = ArrayList<ClassifiedFood>(foods.size)
         val nextMap = HashMap<String, ClassifiedFood>(foods.size.coerceAtLeast(16))
         for (food in foods) {
-            val item = classifySingle(food)
+            val key = foodFeedbackKey(food)
+            val prev = prevByKey[key]
+            val item = when {
+                prev != null && prev.food == food -> prev
+                prev != null && prev.food.copy(isFavorite = food.isFavorite) == food -> prev.copy(food = food)
+                else -> classifySingle(food)
+            }
             classified.add(item)
             nextMap[item.feedbackKey] = item
         }
@@ -157,6 +176,14 @@ class FoodCulinaryClassifier @Inject constructor(
             subRole = subRole,
         )
     }
+
+    fun prepareEligibilityMatcher(
+        dietaryProfile: DietaryProfile,
+        feedbackByKey: Map<String, FoodFeedbackRecord>,
+    ): FoodEligibilityPolicy.PreparedMatcher = eligibilityPolicy.prepare(
+        dietaryProfile = dietaryProfile,
+        feedbackByKey = feedbackByKey,
+    )
 
     fun isAllowedByPreferences(
         classified: ClassifiedFood,
