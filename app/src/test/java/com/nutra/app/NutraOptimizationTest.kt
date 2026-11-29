@@ -129,14 +129,10 @@ class NutraOptimizationTest {
         )
 
         val stats = engine.prepareMealUsageStats(logs, MealType.BREAKFAST)
-        assertEquals(
-            engine.rankFoodsForMeal(foods, logs, MealType.BREAKFAST, "", FoodCategory.ALL),
-            engine.rankFoodsWithStats(foods, stats, MealType.BREAKFAST, "", FoodCategory.ALL),
-        )
-        assertEquals(
-            engine.rankFoodsForMeal(foods, logs, MealType.BREAKFAST, "tavuk", FoodCategory.ALL),
-            engine.rankFoodsWithStats(foods, stats, MealType.BREAKFAST, "tavuk", FoodCategory.ALL),
-        )
+        val emptyQueryRanked = engine.rankFoodsWithStats(foods, stats, MealType.BREAKFAST, "", FoodCategory.ALL)
+        assertEquals(1L, emptyQueryRanked.first().id)
+        val tavukRanked = engine.rankFoodsWithStats(foods, stats, MealType.BREAKFAST, "tavuk", FoodCategory.ALL)
+        assertEquals(listOf(2L), tavukRanked.map { it.id })
     }
 
     @Test
@@ -177,8 +173,8 @@ class NutraOptimizationTest {
         assertEquals(DayOfWeek.MONDAY, dashboard.weekStart.dayOfWeek)
 
         val analytics = AnalyticsUiState()
-        assertNull(analytics.activeDayPoint)
-        assertNull(analytics.activeWaterDayPoint)
+        assertTrue(analytics.dailyPoints.isEmpty())
+        assertTrue(analytics.weightTrendPoints.isEmpty())
     }
 
     @Test

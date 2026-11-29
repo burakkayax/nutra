@@ -565,8 +565,8 @@ fun NutraAppRoot(
                                     contentPadding = contentPadding,
                                     scrollToTopTrigger = dashboardScrollTopTick,
                                     intelligenceCardStateFlow = intelligenceViewModel.dashboardCardState,
-                                    onOpenIntelligenceStudio = { mealType, tab ->
-                                        intelligenceViewModel.openForMeal(mealType, tab)
+                                    onOpenIntelligenceStudio = { mealType ->
+                                        intelligenceViewModel.openForMeal(mealType)
                                         activeOverlay = OverlayDestination.INTELLIGENCE_STUDIO
                                     },
                                 )

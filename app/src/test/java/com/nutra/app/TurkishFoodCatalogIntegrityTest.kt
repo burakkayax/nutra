@@ -87,24 +87,28 @@ class TurkishFoodCatalogIntegrityTest {
         val catalog = TurkishFoodSeedCatalog.initialFoods.mapIndexed { idx, f -> f.copy(id = idx + 1L) }
         val engine = ContextualMealRankerAndComboEngine()
 
-        val elmaResults = engine.rankFoodsForMeal(catalog, emptyList(), MealType.SNACK, "elma", FoodCategory.ALL)
+        val snackStats = engine.prepareMealUsageStats(emptyList(), MealType.SNACK)
+        val lunchStats = engine.prepareMealUsageStats(emptyList(), MealType.LUNCH)
+        val breakfastStats = engine.prepareMealUsageStats(emptyList(), MealType.BREAKFAST)
+
+        val elmaResults = engine.rankFoodsWithStats(catalog, snackStats, MealType.SNACK, "elma", FoodCategory.ALL)
         assertTrue(elmaResults.isNotEmpty())
         assertEquals("Elma", elmaResults.first().name)
 
-        val ayranResults = engine.rankFoodsForMeal(catalog, emptyList(), MealType.LUNCH, "ayran", FoodCategory.ALL)
+        val ayranResults = engine.rankFoodsWithStats(catalog, lunchStats, MealType.LUNCH, "ayran", FoodCategory.ALL)
         assertTrue(ayranResults.isNotEmpty())
         assertEquals("Ayran", ayranResults.first().name)
 
-        val laysResults = engine.rankFoodsForMeal(catalog, emptyList(), MealType.SNACK, "lays", FoodCategory.ALL)
+        val laysResults = engine.rankFoodsWithStats(catalog, snackStats, MealType.SNACK, "lays", FoodCategory.ALL)
         assertTrue("Expected Lay's / Lay’s products for 'lays'", laysResults.size >= 2)
 
-        val breadResults = engine.rankFoodsForMeal(catalog, emptyList(), MealType.BREAKFAST, "ekmek tam bugday", FoodCategory.ALL)
+        val breadResults = engine.rankFoodsWithStats(catalog, breakfastStats, MealType.BREAKFAST, "ekmek tam bugday", FoodCategory.ALL)
         assertTrue(breadResults.any { it.catalogCode == "TR0122" })
 
-        val etiResults = engine.rankFoodsForMeal(catalog, emptyList(), MealType.SNACK, "eti", FoodCategory.ALL)
+        val etiResults = engine.rankFoodsWithStats(catalog, snackStats, MealType.SNACK, "eti", FoodCategory.ALL)
         assertTrue("Expected Eti branded products", etiResults.any { it.brand.equals("Eti", ignoreCase = true) })
 
-        val dardanelResults = engine.rankFoodsForMeal(catalog, emptyList(), MealType.LUNCH, "dardanel", FoodCategory.ALL)
+        val dardanelResults = engine.rankFoodsWithStats(catalog, lunchStats, MealType.LUNCH, "dardanel", FoodCategory.ALL)
         assertTrue("Expected Dardanel branded products", dardanelResults.any { it.brand.equals("Dardanel", ignoreCase = true) })
     }
 

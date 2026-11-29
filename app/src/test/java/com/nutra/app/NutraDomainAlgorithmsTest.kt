@@ -22,10 +22,14 @@ class NutraDomainAlgorithmsTest {
 
     @Test
     fun turkishTextNormalizer_matchesTurkishCharactersIgnoringDiacritics() {
-        assertTrue(TurkishTextNormalizer.matchesQuery("Izgara Köfte", "kofte"))
-        assertTrue(TurkishTextNormalizer.matchesQuery("Mercimek Çorbası", "mercimek corbasi"))
-        assertTrue(TurkishTextNormalizer.matchesQuery("Süzme Yoğurt", "suzme yogurt"))
-        assertTrue(TurkishTextNormalizer.matchesQuery("Tam Buğday Ekmeği", "bugday ekmegi"))
+        fun matches(target: String, query: String): Boolean {
+            val tokens = TurkishTextNormalizer.tokenizeNormalized(TurkishTextNormalizer.normalize(query))
+            return TurkishTextNormalizer.matchesNormalizedTokens(TurkishTextNormalizer.normalize(target), tokens)
+        }
+        assertTrue(matches("Izgara Köfte", "kofte"))
+        assertTrue(matches("Mercimek Çorbası", "mercimek corbasi"))
+        assertTrue(matches("Süzme Yoğurt", "suzme yogurt"))
+        assertTrue(matches("Tam Buğday Ekmeği", "bugday ekmegi"))
     }
 
     @Test
@@ -157,9 +161,10 @@ class NutraDomainAlgorithmsTest {
             MealLogItem(5, "2026-11-15", MealType.BREAKFAST, 1L, egg.name, "1 Adet", 2f, 100f, 155, 12.6f, 1.1f, 10.6f, 300L),
         )
 
-        val rankedForBreakfast = engine.rankFoodsForMeal(
+        val stats = engine.prepareMealUsageStats(historicalLogs, MealType.BREAKFAST)
+        val rankedForBreakfast = engine.rankFoodsWithStats(
             allFoods = testCatalog,
-            historicalLogs = historicalLogs,
+            stats = stats,
             mealType = MealType.BREAKFAST,
             query = "",
             selectedCategory = FoodCategory.ALL,

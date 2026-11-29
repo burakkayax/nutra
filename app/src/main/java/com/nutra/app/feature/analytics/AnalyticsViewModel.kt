@@ -75,25 +75,14 @@ data class AnalyticsUiState(
     val averageProteinGrams: Float = 0f,
     val averageCarbsGrams: Float = 0f,
     val averageFatGrams: Float = 0f,
-    val scrubbedDayIndex: Int? = null,
-    val scrubbedWaterIndex: Int? = null,
     val weightTrendPoints: List<WeightTrendPoint> = emptyList(),
-    val recentWeightEntries: List<WeightEntry> = emptyList(),
     val latestRecordedWeightKg: Float? = null,
-    val latestTrendWeightKg: Float? = null,
     val hasAnyWeightHistory: Boolean = false,
-    val scrubbedWeightIndex: Int? = null,
     val profile: AnalyticsProfileSlice = AnalyticsProfileSlice(),
     val showAddWeightDialog: Boolean = false,
     val feedbackMessage: String? = null,
     val feedbackEventId: Long = 0L,
-) {
-    val activeDayPoint: DailyAnalyticsPoint?
-        get() = scrubbedDayIndex?.let { dailyPoints.getOrNull(it) } ?: dailyPoints.lastOrNull()
-
-    val activeWaterDayPoint: DailyAnalyticsPoint?
-        get() = scrubbedWaterIndex?.let { dailyPoints.getOrNull(it) } ?: dailyPoints.lastOrNull()
-}
+)
 
 internal data class AnalyticsRangeSummary(
     val points: List<DailyAnalyticsPoint>,
@@ -110,9 +99,7 @@ internal data class AnalyticsRangeSummary(
 
 internal data class WeightRangeSummary(
     val pointsInRange: List<WeightTrendPoint>,
-    val recentEntries: List<WeightEntry> = emptyList(),
     val latestRecordedWeightKg: Float?,
-    val latestTrendWeightKg: Float? = null,
     val hasAnyHistory: Boolean,
     val option: AnalyticsRangeOption = AnalyticsRangeOption.DAYS_7,
     val endDateIso: String = "",
@@ -166,15 +153,13 @@ internal fun filterWeightTrendForRange(
     allTrendPoints: List<WeightTrendPoint>,
     option: AnalyticsRangeOption,
     endDate: LocalDate,
-    rawEntries: List<WeightEntry> = emptyList(),
+    @Suppress("UNUSED_PARAMETER") rawEntries: List<WeightEntry> = emptyList(),
 ): WeightRangeSummary {
     val startIso = endDate.minusDays((option.days - 1).toLong()).toString()
     val endIso = endDate.toString()
     return WeightRangeSummary(
         pointsInRange = allTrendPoints.filter { it.dateIso in startIso..endIso },
-        recentEntries = rawEntries.takeLast(14).reversed(),
         latestRecordedWeightKg = allTrendPoints.lastOrNull()?.rawWeightKg,
-        latestTrendWeightKg = allTrendPoints.lastOrNull()?.emaTrendKg,
         hasAnyHistory = allTrendPoints.isNotEmpty(),
         option = option,
         endDateIso = endIso,
@@ -373,9 +358,7 @@ class AnalyticsViewModel @Inject constructor(
             averageCarbsGrams = summary.averageCarbsGrams,
             averageFatGrams = summary.averageFatGrams,
             weightTrendPoints = weightSummary.pointsInRange,
-            recentWeightEntries = weightSummary.recentEntries,
             latestRecordedWeightKg = weightSummary.latestRecordedWeightKg,
-            latestTrendWeightKg = weightSummary.latestTrendWeightKg,
             hasAnyWeightHistory = weightSummary.hasAnyHistory,
             profile = profile,
             showAddWeightDialog = dialogFeedback.showAddWeightDialog,

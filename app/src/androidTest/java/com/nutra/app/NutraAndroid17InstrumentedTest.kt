@@ -155,7 +155,7 @@ class NutraAndroid17InstrumentedTest {
             v1Helper.writableDatabase.close()
             v1Helper.close()
 
-            // 2. Open with Room v6 & run all 5 production migrations (validates exact Room schema hash!)
+            // 2. Open with Room v7 & run all 6 production migrations (validates exact Room schema hash!)
             val migratedDb = Room.databaseBuilder(context, NutraDatabase::class.java, dbName)
                 .addMigrations(
                     AppModule.MIGRATION_1_2,
@@ -163,6 +163,7 @@ class NutraAndroid17InstrumentedTest {
                     AppModule.MIGRATION_3_4,
                     AppModule.MIGRATION_4_5,
                     AppModule.MIGRATION_5_6,
+                    AppModule.MIGRATION_6_7,
                 )
                 .build()
 
@@ -175,7 +176,7 @@ class NutraAndroid17InstrumentedTest {
                 assertEquals("", foods.first().allergensCsv)
                 assertEquals(0, foods.first().dietFlagsMask)
                 assertEquals(false, foods.first().allergenVerified)
-                assertEquals(0, foods.first().catalogVersion)
+                assertEquals(2, foods.first().catalogVersion)
 
                 val logs = dao.getAllMealLogsSnapshot()
                 assertEquals(1, logs.size)
@@ -228,7 +229,7 @@ class NutraAndroid17InstrumentedTest {
                         ),
                     ),
                 )
-                assertEquals(1, dao.observeMetabolismSnapshots().first().size)
+                assertEquals(1, dao.getAllMetabolismSnapshotsSnapshot().size)
             } finally {
                 migratedDb.close()
             }

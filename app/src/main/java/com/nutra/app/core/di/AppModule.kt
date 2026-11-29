@@ -133,6 +133,21 @@ object AppModule {
         }
     }
 
+    val MIGRATION_6_7 = object : Migration(6, 7) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("DROP INDEX IF EXISTS `index_food_items_normalizedSearchText`")
+            db.execSQL("DROP INDEX IF EXISTS `index_food_items_category`")
+            db.execSQL("DROP INDEX IF EXISTS `index_food_items_barcode`")
+            db.execSQL("DROP INDEX IF EXISTS `index_food_items_customUid`")
+            db.execSQL("DROP INDEX IF EXISTS `index_meal_logs_mealType`")
+            db.execSQL("DROP INDEX IF EXISTS `index_food_feedback_status`")
+            db.execSQL("DROP INDEX IF EXISTS `index_food_feedback_foodId`")
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_food_items_isFavorite_name` ON `food_items` (`isFavorite` DESC, `name` ASC)",
+            )
+        }
+    }
+
     @Provides
     @Singleton
     fun provideNutraDatabase(
@@ -142,7 +157,7 @@ object AppModule {
         NutraDatabase::class.java,
         "nutra_database.db",
     )
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
         .addCallback(
             object : RoomDatabase.Callback() {
                 override fun onCreate(db: SupportSQLiteDatabase) {

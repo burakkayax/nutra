@@ -34,11 +34,8 @@ private val ALLERGEN_BY_NAME: Map<String, AllergenTag> = AllergenTag.entries.ass
 @Entity(
     tableName = "food_items",
     indices = [
-        Index(value = ["normalizedSearchText"]),
-        Index(value = ["category"]),
-        Index(value = ["barcode"]),
         Index(value = ["catalogCode"]),
-        Index(value = ["customUid"]),
+        Index(value = ["isFavorite", "name"], orders = [Index.Order.DESC, Index.Order.ASC]),
     ],
 )
 data class FoodItemEntity(
@@ -236,7 +233,6 @@ data class FoodItemEntity(
     tableName = "meal_logs",
     indices = [
         Index(value = ["dateIso", "timestampMillis"]),
-        Index(value = ["mealType"]),
         Index(value = ["foodId"]),
         Index(value = ["timestampMillis"]),
     ],
@@ -371,13 +367,7 @@ data class GoalHistoryEntity(
     }
 }
 
-@Entity(
-    tableName = "food_feedback",
-    indices = [
-        Index(value = ["status"]),
-        Index(value = ["foodId"]),
-    ],
-)
+@Entity(tableName = "food_feedback")
 data class FoodFeedbackEntity(
     @PrimaryKey
     val foodKey: String,

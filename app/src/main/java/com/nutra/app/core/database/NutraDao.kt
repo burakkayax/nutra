@@ -1,5 +1,6 @@
 package com.nutra.app.core.database
 
+import androidx.annotation.VisibleForTesting
 import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
@@ -18,9 +19,6 @@ data class DailyMealTotalsTuple(
 data class DailyMetabolismIntakeTuple(
     val dateIso: String,
     val totalCalories: Int,
-    val totalProtein: Double,
-    val totalCarbs: Double,
-    val totalFat: Double,
     val mealTypeCount: Int,
     val itemCount: Int,
 )
@@ -35,6 +33,7 @@ interface NutraDao {
     @Query("SELECT * FROM food_items")
     suspend fun getAllFoodsSnapshot(): List<FoodItemEntity>
 
+    @VisibleForTesting
     @Query("SELECT COUNT(*) FROM food_items")
     suspend fun getFoodCount(): Int
 
@@ -55,9 +54,6 @@ interface NutraDao {
 
     @Query("SELECT * FROM food_items WHERE id = :foodId LIMIT 1")
     suspend fun findFoodById(foodId: Long): FoodItemEntity?
-
-    @Query("SELECT * FROM food_items WHERE customUid = :customUid LIMIT 1")
-    suspend fun findFoodByCustomUid(customUid: String): FoodItemEntity?
 
     @Query("DELETE FROM food_items WHERE isCustom = 1")
     suspend fun deleteAllCustomFoods()
@@ -107,16 +103,10 @@ interface NutraDao {
     @Query("SELECT * FROM meal_logs ORDER BY timestampMillis DESC LIMIT 600")
     fun observeRecentHistoricalMealLogs(): Flow<List<MealLogEntity>>
 
-    @Query("SELECT * FROM meal_logs WHERE dateIso >= :startDateIso ORDER BY dateIso ASC, timestampMillis ASC")
-    fun observeMealLogsSince(startDateIso: String): Flow<List<MealLogEntity>>
-
     @Query(
         """
         SELECT dateIso,
                COALESCE(SUM(calories), 0) AS totalCalories,
-               COALESCE(SUM(proteinGrams), 0.0) AS totalProtein,
-               COALESCE(SUM(carbsGrams), 0.0) AS totalCarbs,
-               COALESCE(SUM(fatGrams), 0.0) AS totalFat,
                COUNT(DISTINCT mealType) AS mealTypeCount,
                COUNT(*) AS itemCount
         FROM meal_logs
@@ -160,9 +150,6 @@ interface NutraDao {
 
     @Query("SELECT * FROM water_logs")
     suspend fun getAllWaterLogsSnapshot(): List<WaterLogEntity>
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertWaterLog(waterLog: WaterLogEntity)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertWaterLogs(waterLogs: List<WaterLogEntity>)
@@ -213,9 +200,6 @@ interface NutraDao {
     @Query("SELECT * FROM goal_history ORDER BY effectiveDateIso ASC, timestampMillis ASC")
     suspend fun getAllGoalHistorySnapshot(): List<GoalHistoryEntity>
 
-    @Query("SELECT COUNT(*) FROM goal_history")
-    suspend fun countGoalHistory(): Int
-
     @Query("SELECT * FROM goal_history WHERE effectiveDateIso = :effectiveDateIso ORDER BY timestampMillis DESC, id DESC LIMIT 1")
     suspend fun findLatestGoalHistoryForDate(effectiveDateIso: String): GoalHistoryEntity?
 
@@ -247,16 +231,10 @@ interface NutraDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertFoodFeedbackList(entities: List<FoodFeedbackEntity>)
 
-    @Query("DELETE FROM food_feedback WHERE foodKey = :foodKey")
-    suspend fun deleteFoodFeedbackByKey(foodKey: String)
-
     @Query("DELETE FROM food_feedback")
     suspend fun deleteAllFoodFeedback()
 
     // --- Metabolism Snapshots ---
-    @Query("SELECT * FROM metabolism_snapshots ORDER BY dateIso ASC")
-    fun observeMetabolismSnapshots(): Flow<List<MetabolismSnapshotEntity>>
-
     @Query("SELECT * FROM metabolism_snapshots ORDER BY dateIso ASC")
     suspend fun getAllMetabolismSnapshotsSnapshot(): List<MetabolismSnapshotEntity>
 

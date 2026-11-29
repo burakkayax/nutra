@@ -2,6 +2,7 @@ package com.nutra.app.feature.profile
 
 import android.content.ContentResolver
 import android.net.Uri
+import androidx.annotation.VisibleForTesting
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -57,6 +58,7 @@ internal sealed interface BoundedReadResult {
     data object EmptyOrFailed : BoundedReadResult
 }
 
+@VisibleForTesting
 internal fun readBoundedUtf8Stream(
     inputStream: InputStream,
     maxBytes: Int = MAX_BACKUP_FILE_BYTES,
@@ -142,8 +144,6 @@ class ProfileViewModel @Inject constructor(
     private val pendingWaterReminderEditCount = AtomicInteger(0)
     private val pendingDailyGoalsTarget = AtomicReference<Pair<MacroGoals, GoalChangeSource>?>(null)
     private var latestOptimisticGoals: MacroGoals? = null
-    private var calorieScalingBaseline: MacroGoals? = null
-    private var lastCalorieScaledGoals: MacroGoals? = null
     private var previousGoalsBeforeRecalc: MacroGoals? = null
 
     private val pendingGoalsFlow = MutableStateFlow<MacroGoals?>(null)
@@ -261,8 +261,6 @@ class ProfileViewModel @Inject constructor(
             // Adaptive approval must never be clobbered by a coalesced MANUAL edit and must update lastAdaptiveReviewDateIso.
             pendingDailyGoalsTarget.set(null)
             launchGoalEdit {
-                calorieScalingBaseline = null
-                lastCalorieScaledGoals = null
                 val previousSnapshot = preferencesDataStore.getSnapshot()
                 latestOptimisticGoals = safeGoals
                 nutritionRepository.approveAdaptiveCalorieProposal(
@@ -280,8 +278,6 @@ class ProfileViewModel @Inject constructor(
         }
         pendingDailyGoalsTarget.set(safeGoals to source)
         launchGoalEdit {
-            calorieScalingBaseline = null
-            lastCalorieScaledGoals = null
             val (target, targetSource) = pendingDailyGoalsTarget.getAndSet(null) ?: return@launchGoalEdit
             val previousSnapshot = preferencesDataStore.getSnapshot()
             val prevGoals = previousSnapshot.goals
@@ -303,58 +299,6 @@ class ProfileViewModel @Inject constructor(
         }
     }
 
-    fun adjustCalorieGoal(delta: Int) {
-        launchGoalEdit {
-            val current = currentGoalsLocked()
-            applyCalorieGoalLocked(current, current.calories + delta)
-        }
-    }
-
-    fun setCalorieGoal(calories: Int) {
-        launchGoalEdit {
-            val current = currentGoalsLocked()
-            applyCalorieGoalLocked(current, calories)
-        }
-    }
-
-    fun adjustProteinGoal(delta: Int) = updateMacroGoal {
-        it.copy(proteinGrams = it.proteinGrams + delta)
-    }
-
-    fun setProteinGoal(grams: Int) = updateMacroGoal {
-        it.copy(proteinGrams = grams)
-    }
-
-    fun adjustCarbsGoal(delta: Int) = updateMacroGoal {
-        it.copy(carbsGrams = it.carbsGrams + delta)
-    }
-
-    fun setCarbsGoal(grams: Int) = updateMacroGoal {
-        it.copy(carbsGrams = grams)
-    }
-
-    fun adjustFatGoal(delta: Int) = updateMacroGoal {
-        it.copy(fatGrams = it.fatGrams + delta)
-    }
-
-    fun setFatGoal(grams: Int) = updateMacroGoal {
-        it.copy(fatGrams = grams)
-    }
-
-    fun adjustWaterGoal(delta: Int) {
-        launchGoalEdit {
-            val current = currentGoalsLocked()
-            applyWaterGoalLocked(current, current.waterMl + delta)
-        }
-    }
-
-    fun setWaterGoal(waterMl: Int) {
-        launchGoalEdit {
-            val current = currentGoalsLocked()
-            applyWaterGoalLocked(current, waterMl)
-        }
-    }
-
     private fun launchGoalEdit(block: suspend () -> Unit) {
         pendingEditCount.incrementAndGet()
         viewModelScope.launch {
@@ -370,9 +314,6 @@ class ProfileViewModel @Inject constructor(
             }
         }
     }
-
-    private suspend fun currentGoalsLocked(): MacroGoals =
-        latestOptimisticGoals ?: preferencesDataStore.getSnapshot().goals
 
     private suspend fun persistGoalsLocked(
         updated: MacroGoals,
@@ -392,47 +333,10 @@ class ProfileViewModel @Inject constructor(
         }
     }
 
-    private fun updateMacroGoal(transform: (MacroGoals) -> MacroGoals) {
-        launchGoalEdit {
-            calorieScalingBaseline = null
-            lastCalorieScaledGoals = null
-            val current = currentGoalsLocked()
-            val updated = calculatorUseCase.recalculateCaloriesFromMacros(
-                goals = transform(current),
-                bounds = profileGoalBounds,
-            )
-            persistGoalsLocked(updated, historySource = GoalChangeSource.MANUAL)
-        }
-    }
-
-    private suspend fun applyCalorieGoalLocked(current: MacroGoals, targetCalories: Int) {
-        if (lastCalorieScaledGoals != current) {
-            calorieScalingBaseline = current
-        }
-        val baseline = calorieScalingBaseline ?: current.also { calorieScalingBaseline = it }
-        val updated = calculatorUseCase.scaleMacrosForCalorieGoal(
-            baselineGoals = baseline,
-            targetCalories = targetCalories,
-            bounds = profileGoalBounds,
-        ).copy(waterMl = current.waterMl)
-        lastCalorieScaledGoals = updated
-        persistGoalsLocked(updated, historySource = GoalChangeSource.MANUAL)
-    }
-
-    private suspend fun applyWaterGoalLocked(current: MacroGoals, waterMl: Int) {
-        val nextWater = waterMl.coerceIn(profileGoalBounds.minWaterMl, profileGoalBounds.maxWaterMl)
-        val updated = current.copy(waterMl = nextWater)
-        calorieScalingBaseline = calorieScalingBaseline?.copy(waterMl = nextWater)
-        lastCalorieScaledGoals = lastCalorieScaledGoals?.copy(waterMl = nextWater)
-        persistGoalsLocked(updated)
-    }
-
     fun recalculateWithMifflinStJeor() {
         launchGoalEdit {
-            calorieScalingBaseline = null
-            lastCalorieScaledGoals = null
             val p = preferencesDataStore.getSnapshot()
-            previousGoalsBeforeRecalc = currentGoalsLocked()
+            previousGoalsBeforeRecalc = latestOptimisticGoals ?: p.goals
             val calculated = calculatorUseCase.calculateGoals(
                 sex = p.sex,
                 age = p.age,
@@ -460,8 +364,6 @@ class ProfileViewModel @Inject constructor(
         val prev = previousGoalsBeforeRecalc ?: return
         previousGoalsBeforeRecalc = null
         launchGoalEdit {
-            calorieScalingBaseline = null
-            lastCalorieScaledGoals = null
             persistGoalsLocked(prev, historySource = GoalChangeSource.MANUAL)
             clearFeedback()
         }
@@ -532,10 +434,6 @@ class ProfileViewModel @Inject constructor(
                     )
                 } else {
                     null
-                }
-                if (effectiveRecalculate) {
-                    calorieScalingBaseline = null
-                    lastCalorieScaledGoals = null
                 }
                 val previousWeight = previousSnapshot.currentWeightKg
                 if (updatedGoals != null) {
@@ -692,28 +590,6 @@ class ProfileViewModel @Inject constructor(
         }
     }
 
-    fun importBackupFromUri(contentResolver: ContentResolver, uri: Uri) {
-        if (isExportingBackupFlow.value || !isImportingBackupFlow.compareAndSet(false, true)) return
-        viewModelScope.launch {
-            try {
-                val inspected = withContext(Dispatchers.IO) {
-                    val stream = runCatching { contentResolver.openInputStream(uri) }.getOrNull()
-                    if (stream == null) {
-                        AppResult.Error("Yedek dosyası okunamadı")
-                    } else {
-                        stream.use { input -> nutritionRepository.inspectBackupStream(input) }
-                    }
-                }
-                when (inspected) {
-                    is AppResult.Success -> importBackupPayloadInternal(inspected.data)
-                    is AppResult.Error -> emitFeedback(inspected.message, NutraSnackbarTone.Error)
-                }
-            } finally {
-                isImportingBackupFlow.value = false
-            }
-        }
-    }
-
     private suspend fun importBackupPayloadInternal(report: BackupValidationReport) {
         goalsMutex.withLock {
             waterReminderMutex.withLock {
@@ -724,8 +600,6 @@ class ProfileViewModel @Inject constructor(
                         pendingGoalsFlow.value = null
                         pendingBodyProfileFlow.value = null
                         pendingWaterReminderFlow.value = null
-                        calorieScalingBaseline = null
-                        lastCalorieScaledGoals = null
                         previousGoalsBeforeRecalc = null
                         waterReminderScheduler.sync(preferencesDataStore.getSnapshot().waterReminder)
                         val msg = if (report.totalSkippedCount > 0) {

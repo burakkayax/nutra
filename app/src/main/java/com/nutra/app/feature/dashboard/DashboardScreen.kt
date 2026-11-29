@@ -93,7 +93,6 @@ import com.nutra.app.core.designsystem.rememberSkeletonPulseAlpha
 import com.nutra.app.domain.model.MealType
 import com.nutra.app.feature.intelligence.DashboardIntelligenceCard
 import com.nutra.app.feature.intelligence.DashboardIntelligenceCardState
-import com.nutra.app.feature.intelligence.IntelligenceStudioTab
 import com.nutra.app.feature.logging.AddFoodModalSheet
 import java.time.LocalDate
 import java.time.format.TextStyle
@@ -106,7 +105,7 @@ fun DashboardScreen(
     contentPadding: PaddingValues = PaddingValues(0.dp),
     scrollToTopTrigger: Int = 0,
     intelligenceCardStateFlow: StateFlow<DashboardIntelligenceCardState?>? = null,
-    onOpenIntelligenceStudio: (MealType?, IntelligenceStudioTab) -> Unit = { _, _ -> },
+    onOpenIntelligenceStudio: (MealType?) -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val reducedMotion = NutraTheme.reducedMotion
@@ -140,7 +139,7 @@ private fun DashboardLoadedContent(
     contentPadding: PaddingValues,
     scrollToTopTrigger: Int,
     intelligenceCardStateFlow: StateFlow<DashboardIntelligenceCardState?>?,
-    onOpenIntelligenceStudio: (MealType?, IntelligenceStudioTab) -> Unit,
+    onOpenIntelligenceStudio: (MealType?) -> Unit,
 ) {
     val haptic = LocalHapticFeedback.current
     val layoutDirection = LocalLayoutDirection.current
@@ -409,7 +408,7 @@ private fun DashboardLoadedContent(
 @Composable
 private fun DashboardIntelligenceCardSlot(
     cardStateFlow: StateFlow<DashboardIntelligenceCardState?>,
-    onOpenIntelligenceStudio: (MealType?, IntelligenceStudioTab) -> Unit,
+    onOpenIntelligenceStudio: (MealType?) -> Unit,
 ) {
     val cardState by cardStateFlow.collectAsStateWithLifecycle()
     val resolved = cardState ?: return
@@ -417,12 +416,7 @@ private fun DashboardIntelligenceCardSlot(
     Box(modifier = Modifier.padding(bottom = NutraTheme.spacing.md)) {
         DashboardIntelligenceCard(
             cardState = resolved,
-            onOpenStudio = { mealType ->
-                onOpenIntelligenceStudio(
-                    mealType,
-                    IntelligenceStudioTab.RECOMMENDATIONS,
-                )
-            },
+            onOpenStudio = onOpenIntelligenceStudio,
         )
     }
 }

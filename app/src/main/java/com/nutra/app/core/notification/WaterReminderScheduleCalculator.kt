@@ -9,7 +9,6 @@ import java.util.Locale
 object WaterReminderBounds {
     const val MIN_INTERVAL_MINUTES = 10
     const val MAX_INTERVAL_MINUTES = 360
-    const val DEFAULT_INTERVAL_MINUTES = 120
     const val CUSTOM_STEP_MINUTES = 5
 
     const val MIN_START_TOTAL_MINUTES = 5 * 60

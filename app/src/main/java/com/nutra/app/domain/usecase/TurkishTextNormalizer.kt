@@ -68,12 +68,4 @@ object TurkishTextNormalizer {
         }
         return true
     }
-
-    fun matchesQuery(targetText: String, query: String): Boolean {
-        val normQuery = normalize(query)
-        if (normQuery.isEmpty()) return true
-        val normTarget = normalize(targetText)
-        val tokens = tokenizeNormalized(normQuery)
-        return matchesNormalizedTokens(normTarget, tokens)
-    }
 }

@@ -515,16 +515,17 @@ class CoreAppAndEdgeCasesRigorousTest {
     }
 
     @Test
-    fun roomMigrationsChain_isContiguousFromV1ToV6AndExecutesAllExpectedSchemaStatements() {
+    fun roomMigrationsChain_isContiguousFromV1ToV7AndExecutesAllExpectedSchemaStatements() {
         val migrations = listOf(
             AppModule.MIGRATION_1_2,
             AppModule.MIGRATION_2_3,
             AppModule.MIGRATION_3_4,
             AppModule.MIGRATION_4_5,
             AppModule.MIGRATION_5_6,
+            AppModule.MIGRATION_6_7,
         )
         assertEquals(1, migrations.first().startVersion)
-        assertEquals(6, migrations.last().endVersion)
+        assertEquals(7, migrations.last().endVersion)
         for (i in 0 until migrations.lastIndex) {
             assertEquals(migrations[i].endVersion, migrations[i + 1].startVersion)
         }
@@ -553,12 +554,20 @@ class CoreAppAndEdgeCasesRigorousTest {
         assertTrue(allSql.contains("baseUnit"))
         assertTrue(allSql.contains("index_food_items_catalogCode"))
 
-        // Verify v5 tables & indices match Entities.kt exactly
+        // Verify v5 tables & indices
         assertTrue(allSql.contains("CREATE TABLE IF NOT EXISTS `goal_history`"))
         assertTrue(allSql.contains("index_goal_history_effectiveDateIso_timestampMillis"))
         assertTrue(allSql.contains("CREATE TABLE IF NOT EXISTS `food_feedback`"))
-        assertTrue(allSql.contains("index_food_feedback_status"))
-        assertTrue(allSql.contains("index_food_feedback_foodId"))
         assertTrue(allSql.contains("CREATE TABLE IF NOT EXISTS `metabolism_snapshots`"))
+
+        // Verify v7 drops 7 unused indices and creates composite favorite+name index
+        assertTrue(allSql.contains("DROP INDEX IF EXISTS `index_food_items_normalizedSearchText`"))
+        assertTrue(allSql.contains("DROP INDEX IF EXISTS `index_food_items_category`"))
+        assertTrue(allSql.contains("DROP INDEX IF EXISTS `index_food_items_barcode`"))
+        assertTrue(allSql.contains("DROP INDEX IF EXISTS `index_food_items_customUid`"))
+        assertTrue(allSql.contains("DROP INDEX IF EXISTS `index_meal_logs_mealType`"))
+        assertTrue(allSql.contains("DROP INDEX IF EXISTS `index_food_feedback_status`"))
+        assertTrue(allSql.contains("DROP INDEX IF EXISTS `index_food_feedback_foodId`"))
+        assertTrue(allSql.contains("CREATE INDEX IF NOT EXISTS `index_food_items_isFavorite_name`"))
     }
 }

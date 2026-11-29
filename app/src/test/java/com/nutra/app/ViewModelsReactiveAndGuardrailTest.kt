@@ -364,7 +364,7 @@ class ViewModelsReactiveAndGuardrailTest {
 
         // 1. Water-only update must persist new waterMl without creating a spurious calorie-change history row
         val beforeHistoryCount = database.nutraDao().getAllGoalHistorySnapshot().size
-        vm.setWaterGoal(3100)
+        vm.updateDailyGoals(vm.uiState.value.profile.goals.copy(waterMl = 3100))
         waitUntil { preferences.getSnapshot().goals.waterMl == 3100 }
         assertEquals(
             "Water-only edit must not create a calorie goal_history row when calories did not change",

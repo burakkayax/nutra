@@ -35,32 +35,6 @@ open class MealRecommendationEngine @Inject constructor(
     private val portionOptimizer: PortionOptimizer,
 ) {
 
-    fun inferActiveMealType(
-        dailySummary: DailyNutritionSummary,
-        nowTime: LocalTime = LocalTime.now(),
-    ): MealType {
-        val loggedTypes = dailySummary.meals
-            .filter { it.items.isNotEmpty() }
-            .map { it.mealType }
-            .toSet()
-
-        val hour = nowTime.hour
-        val naturalByHour = when {
-            hour < 11 -> MealType.BREAKFAST
-            hour < 15 -> MealType.LUNCH
-            hour < 17 -> MealType.SNACK
-            hour < 22 -> MealType.DINNER
-            else -> MealType.SNACK
-        }
-        if (naturalByHour !in loggedTypes) return naturalByHour
-        return when {
-            MealType.BREAKFAST !in loggedTypes && hour < 13 -> MealType.BREAKFAST
-            MealType.LUNCH !in loggedTypes && hour < 17 -> MealType.LUNCH
-            MealType.DINNER !in loggedTypes -> MealType.DINNER
-            else -> MealType.SNACK
-        }
-    }
-
     fun inferDefaultMealType(
         dailySummary: DailyNutritionSummary,
         profile: UserProfile,
@@ -372,19 +346,6 @@ open class MealRecommendationEngine @Inject constructor(
         )
     }
 
-    fun optimizeCustomCombo(
-        selectedFoods: List<FoodItem>,
-        budget: MealBudget,
-        usualGramsByFoodId: Map<Long, Float> = emptyMap(),
-    ): CustomPortionOptimizationResult {
-        val classified = selectedFoods.map { classifier.classifySingle(it) }
-        return portionOptimizer.optimizePortions(
-            foods = classified,
-            budget = budget,
-            usualGramsByFoodId = usualGramsByFoodId,
-        )
-    }
-
     fun calculateMealBudget(
         dailySummary: DailyNutritionSummary,
         mealType: MealType,
@@ -431,7 +392,6 @@ open class MealRecommendationEngine @Inject constructor(
 
         // Determine unlogged remaining meals for the rest of the day (reserve unlogged main meals even when browsing SNACK/DINNER early)
         val loggedMeals = dailySummary.meals.filter { it.items.isNotEmpty() }.map { it.mealType }.toSet()
-        val unloggedMeals = MealType.entries.filter { it !in loggedMeals }
         val expectedRemainingMeals = when (mealType) {
             MealType.BREAKFAST -> listOf(MealType.BREAKFAST, MealType.LUNCH, MealType.DINNER, MealType.SNACK)
                 .filter { it == mealType || it !in loggedMeals }

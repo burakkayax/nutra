@@ -84,12 +84,6 @@ class UserEatingProfileLearner @Inject constructor() {
 
         val basketItemsByDateMeal = HashMap<String, MutableList<Long>>()
 
-        // Recent 14d vs earlier 15..45d drift detection
-        var recentHomeShareNum = 0.0
-        var recentHomeShareDen = 0.0
-        var olderHomeShareNum = 0.0
-        var olderHomeShareDen = 0.0
-
         val lambda = ln(2.0) / DECAY_HALF_LIFE_DAYS
         val yesterday = today.minusDays(1)
         val twoDaysAgo = today.minusDays(2)
@@ -125,14 +119,6 @@ class UserEatingProfileLearner @Inject constructor() {
                 ) {
                     totalMainDishWeight += decayWeight
                     if (classified.isTurkishHomeCooked) homeCookedWeight += decayWeight
-
-                    if (ageDays <= 14.0) {
-                        recentHomeShareDen += 1.0
-                        if (classified.isTurkishHomeCooked) recentHomeShareNum += 1.0
-                    } else if (ageDays <= 45.0) {
-                        olderHomeShareDen += 1.0
-                        if (classified.isTurkishHomeCooked) olderHomeShareNum += 1.0
-                    }
                 }
             }
 
@@ -265,18 +251,6 @@ class UserEatingProfileLearner @Inject constructor() {
             today = today,
         )
 
-        val habitShiftNote = if (recentHomeShareDen >= 6 && olderHomeShareDen >= 6) {
-            val recentRatio = recentHomeShareNum / recentHomeShareDen
-            val olderRatio = olderHomeShareNum / olderHomeShareDen
-            when {
-                recentRatio - olderRatio >= 0.22 -> "Son 2 haftada ev yemeği tercihlerinin arttığı görülüyor."
-                olderRatio - recentRatio >= 0.22 -> "Son 2 haftada daha pratik/hızlı öğünlere yöneldiğin görülüyor."
-                else -> null
-            }
-        } else {
-            null
-        }
-
         return UserEatingProfile(
             maturity = maturity,
             loggedDaysCount = loggedDaysCount,
@@ -290,7 +264,6 @@ class UserEatingProfileLearner @Inject constructor() {
             coOccurrencePairs = coOccurrence,
             mealCoOccurrencePairs = mealCoOccurrence,
             micronutrientSignals = micronutrientSignals,
-            habitShiftNote = habitShiftNote,
         )
     }
 
@@ -345,7 +318,6 @@ class UserEatingProfileLearner @Inject constructor() {
         )
 
         return references.map { (type, ref) ->
-            val lowerTitle = NutraFormatters.lowercaseTr(type.title)
             if (dayCount < MIN_MICRONUTRIENT_DAYS || totalKcal < 400f) {
                 return@map MicronutrientSignal(
                     type = type,
@@ -353,7 +325,6 @@ class UserEatingProfileLearner @Inject constructor() {
                     dailyAverageKnown = null,
                     referenceValue = ref,
                     coverageRatio = 0f,
-                    plainNote = "Yeterli kayıt birikmediği için $lowerTitle eğilimi hesaplanmadı.",
                 )
             }
 
@@ -384,7 +355,6 @@ class UserEatingProfileLearner @Inject constructor() {
                     dailyAverageKnown = null,
                     referenceValue = ref,
                     coverageRatio = coverage,
-                    plainNote = "Son kayıtlardaki besinlerin bir kısmında $lowerTitle bilgisi eksik olduğu için değerlendirme yapılmadı.",
                 )
             }
 
@@ -403,34 +373,12 @@ class UserEatingProfileLearner @Inject constructor() {
                 }
             }
 
-            val formattedAvg = if (type.unit == "mg") {
-                "${NutraFormatters.formatInt(dailyAvg.roundToInt())} mg"
-            } else {
-                "${NutraFormatters.formatMacroGrams(dailyAvg)} g"
-            }
-            val formattedRef = if (type.unit == "mg") {
-                "${NutraFormatters.formatInt(ref.roundToInt())} mg"
-            } else {
-                "${NutraFormatters.formatInt(ref.roundToInt())} g"
-            }
-            val note = when (status) {
-                NutrientSignalStatus.LOW_RECORDED ->
-                    "Son $dayCount günde kayıtlı ortalama $lowerTitle ~$formattedAvg (referans ~$formattedRef); bu besini destekleyen seçenekler öne çıkarılabilir."
-                NutrientSignalStatus.ELEVATED_RECORDED ->
-                    "Son $dayCount günde kayıtlı ortalama $lowerTitle ~$formattedAvg (üst sınır ~$formattedRef); daha taze ve düşük tuzlu seçenekler dengelenebilir."
-                NutrientSignalStatus.ADEQUATE ->
-                    "Son $dayCount günde kayıtlı ortalama $lowerTitle ~$formattedAvg ile dengeli aralıkta."
-                NutrientSignalStatus.INSUFFICIENT_DATA ->
-                    "Değerlendirme için yeterli veri bulunmuyor."
-            }
-
             MicronutrientSignal(
                 type = type,
                 status = status,
                 dailyAverageKnown = dailyAvg,
                 referenceValue = ref,
                 coverageRatio = coverage,
-                plainNote = note,
             )
         }
     }

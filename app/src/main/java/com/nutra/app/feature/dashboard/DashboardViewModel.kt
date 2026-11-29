@@ -658,10 +658,6 @@ class DashboardViewModel @Inject constructor(
         }
     }
 
-    fun showIntelligenceBanner(message: String) {
-        showStatusBanner(message)
-    }
-
     fun onIntelligenceMealLogged(mealType: MealType, message: String) {
         updateExpandedMeals { it + mealType }
         showStatusBanner(message)

@@ -199,8 +199,8 @@ class NutraIntelligenceEngineTest {
             budgetSummaryText = "",
         )
 
-        val result = engine.optimizeCustomCombo(
-            selectedFoods = listOf(chicken, bulgur, yogurt),
+        val result = PortionOptimizer().optimizePortions(
+            foods = listOf(chicken, bulgur, yogurt).map { classifier.classifySingle(it) },
             budget = budget,
         )
 

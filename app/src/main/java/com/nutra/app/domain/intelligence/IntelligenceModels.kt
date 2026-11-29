@@ -65,10 +65,10 @@ data class ClassifiedFood(
     val subRole: CulinarySubRole = CulinarySubRole.GENERAL,
 )
 
-enum class HabitMaturity(val title: String) {
-    NONE("Yeni profil"),
-    EARLY("Öğreniliyor"),
-    ESTABLISHED("Kişiselleştirildi"),
+enum class HabitMaturity {
+    NONE,
+    EARLY,
+    ESTABLISHED,
 }
 
 enum class MicronutrientType(
@@ -98,7 +98,6 @@ data class MicronutrientSignal(
     val dailyAverageKnown: Float?,
     val referenceValue: Float,
     val coverageRatio: Float,
-    val plainNote: String,
 )
 
 @Immutable
@@ -115,7 +114,6 @@ data class UserEatingProfile(
     val coOccurrencePairs: Map<Long, Set<Long>>,
     val mealCoOccurrencePairs: Map<MealType, Map<Long, List<Long>>> = emptyMap(),
     val micronutrientSignals: List<MicronutrientSignal>,
-    val habitShiftNote: String?,
 )
 
 enum class MealBudgetMode {

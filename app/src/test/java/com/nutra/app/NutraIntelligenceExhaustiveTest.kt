@@ -80,48 +80,52 @@ class NutraIntelligenceExhaustiveTest {
     )
 
     @Test
-    fun inferActiveMealType_exhaustive384CombinationsOf24HoursAnd16MealSubsets() {
+    fun inferDefaultMealType_exhaustiveProgressionAcrossGoalsAndLoggedMealSubsets() {
         val sampleFood = indexedCatalog().first()
-        val goals = MacroGoals()
-        val mealTypes = MealType.entries
+        val goals = MacroGoals(calories = 2200)
+        val loseProfile = UserProfile(goalType = GoalType.LOSE_WEIGHT, currentWeightKg = 80f, targetWeightKg = 74f, goals = goals)
+        val gainProfile = UserProfile(goalType = GoalType.GAIN_MUSCLE, currentWeightKg = 70f, targetWeightKg = 76f, goals = goals)
 
-        // Test every hour 0..23 and every subset mask 0..15
-        for (hour in 0..23) {
-            val now = LocalTime.of(hour, 30)
-            for (mask in 0 until 16) {
-                val loggedSet = mealTypes.filterIndexed { idx, _ -> (mask and (1 shl idx)) != 0 }.toSet()
-                val summary = summaryWithLoggedMeals(
-                    dateIso = "2026-11-21",
-                    goals = goals,
-                    loggedByMeal = loggedSet.associateWith { mt ->
-                        listOf(dummyLog(1L, "2026-11-21", mt, sampleFood))
-                    },
-                )
-                val inferred = engine.inferActiveMealType(summary, now)
+        // Empty day always starts with BREAKFAST
+        val emptySummary = summaryWithLoggedMeals("2026-11-21", goals, emptyMap())
+        assertEquals(MealType.BREAKFAST, engine.inferDefaultMealType(emptySummary, loseProfile))
+        assertEquals(MealType.BREAKFAST, engine.inferDefaultMealType(emptySummary, gainProfile))
 
-                val natural = when {
-                    hour < 11 -> MealType.BREAKFAST
-                    hour < 15 -> MealType.LUNCH
-                    hour < 17 -> MealType.SNACK
-                    hour < 22 -> MealType.DINNER
-                    else -> MealType.SNACK
-                }
-                if (natural !in loggedSet) {
-                    assertEquals("hour=$hour mask=$mask should choose natural meal $natural", natural, inferred)
-                } else if (loggedSet.size == 4) {
-                    assertEquals("All 4 meals logged -> fallback SNACK", MealType.SNACK, inferred)
-                } else {
-                    // When natural meal is already logged, fallback must respect deterministic priority
-                    val expectedFallback = when {
-                        MealType.BREAKFAST !in loggedSet && hour < 13 -> MealType.BREAKFAST
-                        MealType.LUNCH !in loggedSet && hour < 17 -> MealType.LUNCH
-                        MealType.DINNER !in loggedSet -> MealType.DINNER
-                        else -> MealType.SNACK
-                    }
-                    assertEquals("hour=$hour mask=$mask fallback mismatch", expectedFallback, inferred)
-                }
-            }
-        }
+        // Sequential progression based on latest logged meal timestamp
+        val afterBreakfast = summaryWithLoggedMeals(
+            "2026-11-21",
+            goals,
+            mapOf(MealType.BREAKFAST to listOf(dummyLog(1L, "2026-11-21", MealType.BREAKFAST, sampleFood))),
+        )
+        assertEquals(MealType.LUNCH, engine.inferDefaultMealType(afterBreakfast, loseProfile))
+
+        val afterLunch = summaryWithLoggedMeals(
+            "2026-11-21",
+            goals,
+            mapOf(
+                MealType.BREAKFAST to listOf(dummyLog(1L, "2026-11-21", MealType.BREAKFAST, sampleFood).copy(timestampMillis = 100L)),
+                MealType.LUNCH to listOf(dummyLog(2L, "2026-11-21", MealType.LUNCH, sampleFood).copy(timestampMillis = 200L)),
+            ),
+        )
+        assertEquals(MealType.DINNER, engine.inferDefaultMealType(afterLunch, loseProfile))
+
+        // All 4 meals logged -> SNACK while under goal
+        val allFour = summaryWithLoggedMeals(
+            "2026-11-21",
+            goals,
+            MealType.entries.associateWith { mt -> listOf(dummyLog(mt.ordinal + 1L, "2026-11-21", mt, sampleFood)) },
+        )
+        assertEquals(MealType.SNACK, engine.inferDefaultMealType(allFour, loseProfile))
+
+        // Once goal calories are met on non-gain goal, resets to BREAKFAST
+        val overGoal = summaryWithLoggedMeals(
+            "2026-11-21",
+            goals,
+            mapOf(MealType.LUNCH to listOf(dummyLog(1L, "2026-11-21", MealType.LUNCH, sampleFood).copy(calories = 2300))),
+        )
+        assertEquals(MealType.BREAKFAST, engine.inferDefaultMealType(overGoal, loseProfile))
+        // Gain goal still progresses to next meal
+        assertEquals(MealType.DINNER, engine.inferDefaultMealType(overGoal, gainProfile))
     }
 
     @Test
@@ -249,8 +253,6 @@ class NutraIntelligenceExhaustiveTest {
         assertTrue("Chicken & bulgur should be co-occurring partners", bulgur.id in (profile.coOccurrencePairs[chicken.id] ?: emptySet()))
         assertTrue("24h recency set should contain chicken", chicken.id in profile.recentlyEatenFoodIds24h)
         assertEquals(180f, profile.usualGramsByFoodId[chicken.id] ?: 0f, 1f)
-        // Habit drift note should notice shift from packaged/fast-food to home-cooked / higher protein!
-        assertNotNull("Expected habit shift note for clear 14d vs prior drift", profile.habitShiftNote)
     }
 
     @Test

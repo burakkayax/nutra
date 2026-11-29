@@ -1,6 +1,7 @@
 package com.nutra.app.domain.repository
 
 import android.content.Context
+import androidx.annotation.VisibleForTesting
 import androidx.room.withTransaction
 import com.nutra.app.core.database.DailyMealTotalsTuple
 import com.nutra.app.core.database.FoodFeedbackEntity
@@ -106,6 +107,7 @@ data class BackupValidationReport(
         get() = skippedCustomFoods + skippedMealLogs + skippedWaterDays +
             skippedWeightEntries + skippedGoalHistory + skippedFoodFeedback
 
+    @VisibleForTesting
     val hasWarnings: Boolean
         get() = warnings.isNotEmpty() || totalSkippedCount > 0
 }
@@ -207,7 +209,8 @@ internal fun analyzeBackupPayload(payload: NutraBackupPayload): BackupValidation
     )
 }
 
-internal fun validateBackupPayload(payload: NutraBackupPayload): String? =
+internal @VisibleForTesting
+fun validateBackupPayload(payload: NutraBackupPayload): String? =
     analyzeBackupPayload(payload).blockingError
 
 private fun isValidBackupFood(food: FoodItem): Boolean =
@@ -430,12 +433,6 @@ open class NutritionRepository internal constructor(
             .distinctUntilChanged()
             .flowOn(Dispatchers.Default)
 
-    fun observeMealLogsSince(startDateIso: String): Flow<List<MealLogItem>> =
-        nutraDao.observeMealLogsInRange(startDateIso, LocalDate.now().toString())
-            .map { list -> list.map { it.toDomain() } }
-            .distinctUntilChanged()
-            .flowOn(Dispatchers.Default)
-
     fun observeMealLogsInRange(startDateIso: String, endDateIso: String): Flow<List<MealLogItem>> =
         nutraDao.observeMealLogsInRange(startDateIso, endDateIso)
             .map { list -> list.map { it.toDomain() } }
@@ -452,9 +449,9 @@ open class NutritionRepository internal constructor(
                     DailyIntakeObservation(
                         dateIso = t.dateIso,
                         calories = t.totalCalories,
-                        proteinGrams = t.totalProtein.toFloat(),
-                        carbsGrams = t.totalCarbs.toFloat(),
-                        fatGrams = t.totalFat.toFloat(),
+                        proteinGrams = 0f,
+                        carbsGrams = 0f,
+                        fatGrams = 0f,
                         mealTypeCount = t.mealTypeCount,
                         itemCount = t.itemCount,
                     )
@@ -471,12 +468,6 @@ open class NutritionRepository internal constructor(
 
     fun observeFoodFeedback(): Flow<List<FoodFeedbackRecord>> =
         nutraDao.observeAllFoodFeedback()
-            .map { list -> list.map { it.toDomain() } }
-            .distinctUntilChanged()
-            .flowOn(Dispatchers.Default)
-
-    fun observeMetabolismSnapshots(): Flow<List<MetabolismSnapshotRecord>> =
-        nutraDao.observeMetabolismSnapshots()
             .map { list -> list.map { it.toDomain() } }
             .distinctUntilChanged()
             .flowOn(Dispatchers.Default)
@@ -974,36 +965,12 @@ open class NutritionRepository internal constructor(
         }
     }
 
-    suspend fun toggleFavoriteFood(foodId: Long, isFavorite: Boolean) = withContext(Dispatchers.IO) {
-        storageMutex.withLock {
-            nutraDao.updateFavorite(foodId, isFavorite)
-        }
-    }
-
     suspend fun flipFavoriteFood(foodId: Long): Boolean? = withContext(Dispatchers.IO) {
         storageMutex.withLock {
             val current = nutraDao.findFoodById(foodId) ?: return@withLock null
             val next = !current.isFavorite
             nutraDao.updateFavorite(foodId, next)
             next
-        }
-    }
-
-    suspend fun createCustomFood(food: FoodItem): FoodItem = withContext(Dispatchers.IO) {
-        storageMutex.withLock {
-            ensureCatalogSeeded()
-            val normName = TurkishTextNormalizer.normalize(food.name)
-            val normSearch = TurkishTextNormalizer.normalize("${food.name} ${food.brand.orEmpty()}")
-            val uid = food.customUid?.takeIf { it.isNotBlank() } ?: "CUSTOM_${UUID.randomUUID()}"
-            val prepared = food.copy(
-                isCustom = true,
-                allergenVerified = false,
-                customUid = uid,
-                normalizedName = normName,
-                normalizedSearchText = normSearch,
-            )
-            val id = nutraDao.insertFood(FoodItemEntity.fromDomain(prepared, normSearch))
-            prepared.copy(id = id)
         }
     }
 
@@ -1192,19 +1159,6 @@ open class NutritionRepository internal constructor(
         }
     }
 
-    suspend fun exportBackupJson(): AppResult<String> = withContext(Dispatchers.IO) {
-        storageMutex.withLock {
-            try {
-                val snapshot = buildBackupPayloadLocked()
-                AppResult.Success(backupJson.encodeToString(snapshot))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                AppResult.Error("Yedekleme oluşturulamadı. Lütfen tekrar dene.", e)
-            }
-        }
-    }
-
     @OptIn(ExperimentalSerializationApi::class)
     suspend fun exportBackupToStream(outputStream: OutputStream): AppResult<Unit> = withContext(Dispatchers.IO) {
         storageMutex.withLock {
@@ -1258,16 +1212,6 @@ open class NutritionRepository internal constructor(
             throw e
         } catch (e: Exception) {
             AppResult.Error("Yedek dosyası okunamadı. Geçerli bir Nutra JSON yedeği seçtiğinden emin ol.", e)
-        }
-    }
-
-    suspend fun inspectBackupJson(rawJson: String): AppResult<BackupValidationReport> =
-        inspectBackupStream(ByteArrayInputStream(rawJson.toByteArray(Charsets.UTF_8)))
-
-    suspend fun importBackupJson(rawJson: String): AppResult<Unit> = withContext(Dispatchers.IO) {
-        when (val inspected = inspectBackupJson(rawJson)) {
-            is AppResult.Error -> inspected
-            is AppResult.Success -> importBackupPayload(inspected.data.payload)
         }
     }
 

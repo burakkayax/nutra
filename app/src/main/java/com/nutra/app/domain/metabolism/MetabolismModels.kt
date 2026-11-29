@@ -45,14 +45,6 @@ data class DataQualityReport(
 )
 
 @Immutable
-data class AdaptiveWeightPoint(
-    val dateIso: String,
-    val rawWeightKg: Float?,
-    val trendWeightKg: Float,
-    val isOutlierRaw: Boolean = false,
-)
-
-@Immutable
 data class TdeeHistoryPoint(
     val dateIso: String,
     val estimatedTdeeKcal: Int,
@@ -147,7 +139,6 @@ data class MetabolismAnalysisResult(
     val activeDailyCalorieGoal: Int,
     val targetWeightKg: Float,
     val dataQuality: DataQualityReport,
-    val weightSeries: List<AdaptiveWeightPoint>,
     val tdeeHistory: List<TdeeHistoryPoint>,
     val projectionCurve: List<WeightProjectionPoint>,
     val targetEta: TargetEtaRange?,

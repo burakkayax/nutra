@@ -496,7 +496,6 @@ fun MetabolismDetailScreen(
                     TdeeHistoryChartCard(
                         history = immutableHistory,
                         todayIso = analysis.analysisDateIso,
-                        activeGoalKcal = analysis.activeDailyCalorieGoal,
                     )
                 }
 
@@ -700,7 +699,6 @@ fun MetabolismDetailLoadingScreen(
 private fun TdeeHistoryChartCard(
     history: ImmutableList<TdeeHistoryPoint>,
     todayIso: String,
-    activeGoalKcal: Int,
 ) {
     val colors = NutraTheme.colors
     // Keep a single MutableState across analysis updates so pointerInput never writes to a stale state

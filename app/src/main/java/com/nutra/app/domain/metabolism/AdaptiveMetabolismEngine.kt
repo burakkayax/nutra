@@ -186,31 +186,6 @@ open class AdaptiveMetabolismEngine @Inject constructor(
         )
         val isCalibrated = kalmanResult.updatesCount >= 2 && dataQuality.level != DataQualityLevel.INSUFFICIENT
 
-        // Build clean weight series for charting (last 90 days)
-        val rawByDate = cleanedWeights.associateBy { it.date }
-        val chartWeightSeries = buildList {
-            if (smoothedWeighIns.isNotEmpty()) {
-                val firstChartDate = maxOf(lookbackStart, smoothedWeighIns.first().date)
-                val lastChartDate = smoothedWeighIns.last().date
-                var d = firstChartDate
-                while (!d.isAfter(lastChartDate)) {
-                    val trend = dailyTrendByDate[d]
-                    val raw = rawByDate[d]
-                    if (trend != null) {
-                        add(
-                            AdaptiveWeightPoint(
-                                dateIso = d.toString(),
-                                rawWeightKg = raw?.weightKg,
-                                trendWeightKg = round1(trend),
-                                isOutlierRaw = raw?.isOutlier == true,
-                            ),
-                        )
-                    }
-                    d = d.plusDays(1)
-                }
-            }
-        }
-
         // Plateau evaluation
         val plateauAssessment = evaluatePlateau(
             profile = profile,
@@ -291,7 +266,6 @@ open class AdaptiveMetabolismEngine @Inject constructor(
             activeDailyCalorieGoal = profile.goals.calories,
             targetWeightKg = safeTargetWeight,
             dataQuality = dataQuality,
-            weightSeries = chartWeightSeries,
             tdeeHistory = kalmanResult.history,
             projectionCurve = projectionCurve,
             targetEta = targetEta,

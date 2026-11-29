@@ -40,10 +40,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 
-enum class IntelligenceStudioTab(val title: String) {
-    RECOMMENDATIONS("Öneriler"),
-}
-
 @Immutable
 data class DashboardMealRecommendationPage(
     val mealType: MealType,
@@ -64,7 +60,6 @@ data class IntelligenceUiState(
     val isLoading: Boolean = true,
     val selectedDateIso: String = LocalDate.now().toString(),
     val selectedMealType: MealType = MealType.BREAKFAST,
-    val activeTab: IntelligenceStudioTab = IntelligenceStudioTab.RECOMMENDATIONS,
     val report: IntelligenceReport? = null,
     val portionOverrides: Map<String, Map<Long, Float>> = emptyMap(),
     val lastDislikedFood: RecommendedFoodPortion? = null,
@@ -73,7 +68,6 @@ data class IntelligenceUiState(
 )
 
 private data class StudioControlState(
-    val activeTab: IntelligenceStudioTab = IntelligenceStudioTab.RECOMMENDATIONS,
     val manualMealType: MealType? = null,
     val variationSeed: Int = 0,
     val portionOverrides: Map<String, Map<Long, Float>> = emptyMap(),
@@ -93,8 +87,6 @@ private data class SharedReportSnapshot(
     val mealType: MealType,
     val report: IntelligenceReport,
     val dashboardCard: DashboardIntelligenceCardState?,
-    val profile: UserProfile,
-    val feedback: List<FoodFeedbackRecord>,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -224,8 +216,6 @@ class IntelligenceViewModel @Inject constructor(
             mealType = mealType,
             report = report,
             dashboardCard = dashboardCard,
-            profile = profile,
-            feedback = feedback,
         )
     }.flowOn(Dispatchers.Default)
         .shareIn(
@@ -293,7 +283,6 @@ class IntelligenceViewModel @Inject constructor(
             isLoading = false,
             selectedDateIso = reportSnap.dateIso,
             selectedMealType = reportSnap.mealType,
-            activeTab = control.activeTab,
             report = reportSnap.report,
             portionOverrides = control.portionOverrides,
             lastDislikedFood = control.lastDislikedFood,
@@ -321,10 +310,9 @@ class IntelligenceViewModel @Inject constructor(
         }
     }
 
-    fun openForMeal(mealType: MealType? = null, initialTab: IntelligenceStudioTab = IntelligenceStudioTab.RECOMMENDATIONS) {
+    fun openForMeal(mealType: MealType? = null) {
         studioControlFlow.update {
             it.copy(
-                activeTab = initialTab,
                 manualMealType = mealType,
                 portionOverrides = emptyMap(),
             )

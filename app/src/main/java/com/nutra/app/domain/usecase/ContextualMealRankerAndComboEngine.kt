@@ -73,26 +73,12 @@ class ContextualMealRankerAndComboEngine @Inject constructor(
     }
 
     /**
-     * Ranks foods specifically for the active [mealType], prioritizing:
+     * Ranks foods specifically for the active [mealType] using pre-aggregated [MealUsageStats], prioritizing:
      * 1. Recent & frequent items logged in this specific [mealType]
      * 2. User favorites & custom foods
      * 3. Natural meal affinity ([FoodItem.preferredMealTypes])
      * 4. Overall usage frequency
      */
-    fun rankFoodsForMeal(
-        allFoods: List<FoodItem>,
-        historicalLogs: List<MealLogItem>,
-        mealType: MealType,
-        query: String,
-        selectedCategory: FoodCategory,
-    ): List<FoodItem> = rankFoodsWithStats(
-        allFoods = allFoods,
-        stats = prepareMealUsageStats(historicalLogs, mealType),
-        mealType = mealType,
-        query = query,
-        selectedCategory = selectedCategory,
-    )
-
     fun rankFoodsWithStats(
         allFoods: List<FoodItem>,
         stats: MealUsageStats,

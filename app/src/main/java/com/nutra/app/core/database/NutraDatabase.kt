@@ -13,7 +13,7 @@ import androidx.room.RoomDatabase
         FoodFeedbackEntity::class,
         MetabolismSnapshotEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = true,
 )
 abstract class NutraDatabase : RoomDatabase() {

@@ -1,6 +1,7 @@
 package com.nutra.app.core.database
 
 import android.content.Context
+import androidx.annotation.VisibleForTesting
 import com.nutra.app.domain.model.AllergenTag
 import com.nutra.app.domain.model.FoodCategory
 import com.nutra.app.domain.model.FoodDietFlags
@@ -124,11 +125,9 @@ object TurkishFoodSeedCatalog {
     @Volatile
     private var cachedRecords: List<SeedCatalogRecord>? = null
 
+    @VisibleForTesting
     val initialFoods: List<FoodItem>
         get() = loadRecords(context = null).map { it.item }
-
-    fun loadFoods(context: Context? = null): List<FoodItem> =
-        loadRecords(context).map { it.item }
 
     fun toEntities(context: Context? = null): List<FoodItemEntity> =
         loadRecords(context).map { record ->
