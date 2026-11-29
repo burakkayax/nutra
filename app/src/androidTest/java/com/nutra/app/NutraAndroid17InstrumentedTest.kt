@@ -2,6 +2,7 @@ package com.nutra.app
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -9,8 +10,11 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
+import kotlin.math.abs
 import androidx.room.Room
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
@@ -230,6 +234,21 @@ class NutraAndroid17InstrumentedTest {
                     ),
                 )
                 assertEquals(1, dao.getAllMetabolismSnapshotsSnapshot().size)
+
+                // Verify Phase 2 Room v7 migration added the favorite/name index and dropped dead v6 indexes
+                val v7Indexes = buildSet {
+                    migratedDb.openHelper.readableDatabase.query(
+                        "SELECT name FROM sqlite_master WHERE type = 'index'",
+                    ).use { cursor ->
+                        while (cursor.moveToNext()) {
+                            add(cursor.getString(0))
+                        }
+                    }
+                }
+                assertTrue("Missing Room v7 index_food_items_isFavorite_name", "index_food_items_isFavorite_name" in v7Indexes)
+                assertTrue("Dead index_food_items_normalizedSearchText should be dropped", "index_food_items_normalizedSearchText" !in v7Indexes)
+                assertTrue("Dead index_meal_logs_mealType should be dropped", "index_meal_logs_mealType" !in v7Indexes)
+                assertTrue("Dead index_food_feedback_status should be dropped", "index_food_feedback_status" !in v7Indexes)
             } finally {
                 migratedDb.close()
             }
@@ -303,6 +322,29 @@ class NutraAndroid17InstrumentedTest {
         }
     }
 
+    private fun scrollNodeIntoClearViewportAndClick(text: String) {
+        val node = composeRule.onNodeWithText(text)
+        node.performScrollTo()
+        composeRule.waitForIdle()
+        val rootBounds = composeRule.onRoot().fetchSemanticsNode().boundsInRoot
+        val nodeBounds = node.fetchSemanticsNode().boundsInRoot
+        val centerY = (nodeBounds.top + nodeBounds.bottom) / 2f
+        val targetCenterY = rootBounds.height * 0.50f
+        val deltaY = targetCenterY - centerY
+        if (abs(deltaY) > rootBounds.height * 0.16f) {
+            composeRule.onRoot().performTouchInput {
+                val startY = rootBounds.height * 0.55f
+                val endY = (startY + deltaY).coerceIn(rootBounds.height * 0.15f, rootBounds.height * 0.85f)
+                down(Offset(centerX, startY))
+                moveTo(Offset(centerX, endY), delayMillis = 250L)
+                advanceEventTime(200L)
+                up()
+            }
+            composeRule.waitForIdle()
+        }
+        composeRule.onNodeWithText(text).performClick()
+    }
+
     @Test
     fun mainActivityEndToEndNavigation_exercisesAllTabsAndOverlaysWithoutCrashOnAndroid17() {
         // Wait for either Onboarding or Dashboard hydration
@@ -325,12 +367,15 @@ class NutraAndroid17InstrumentedTest {
             }
         }
 
-        // 1. Open Nutra Intelligence Studio from Dashboard
+        // 1. Open Nutra Intelligence Studio from Dashboard (scroll card clear of floating header & bottom bar)
         composeRule.waitUntil(timeoutMillis = 10_000L) {
             composeRule.onAllNodesWithText("Önerileri gör").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithText("Önerileri gör").performScrollTo().performClick()
+        scrollNodeIntoClearViewportAndClick("Önerileri gör")
         composeRule.waitForIdle()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Nutra Intelligence").fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.onNodeWithText("Nutra Intelligence").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Geri").performClick()
         composeRule.waitForIdle()
@@ -348,8 +393,11 @@ class NutraAndroid17InstrumentedTest {
         composeRule.waitUntil(timeoutMillis = 10_000L) {
             composeRule.onAllNodesWithText("Adaptif Metabolizma").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithText("Adaptif Metabolizma").performScrollTo().performClick()
+        scrollNodeIntoClearViewportAndClick("Adaptif Metabolizma")
         composeRule.waitForIdle()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("TDEE, kilo projeksiyonu ve plato analizi").fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.onNodeWithText("TDEE, kilo projeksiyonu ve plato analizi").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Geri").performClick()
         composeRule.waitForIdle()
