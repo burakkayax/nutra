@@ -1,6 +1,6 @@
 package com.nutra.app.domain.usecase
 
-import com.nutra.app.core.designsystem.NutraFormatters
+import com.nutra.app.core.common.NutraFormatters
 import com.nutra.app.domain.intelligence.FoodCulinaryClassifier
 import com.nutra.app.domain.model.ComboFoodEntry
 import com.nutra.app.domain.model.DietaryProfile

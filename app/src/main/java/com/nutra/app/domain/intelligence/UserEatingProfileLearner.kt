@@ -1,6 +1,6 @@
 package com.nutra.app.domain.intelligence
 
-import com.nutra.app.core.designsystem.NutraFormatters
+import com.nutra.app.core.common.NutraFormatters
 import com.nutra.app.domain.model.BiologicalSex
 import com.nutra.app.domain.model.FoodFeedbackRecord
 import com.nutra.app.domain.model.FoodFeedbackStatus

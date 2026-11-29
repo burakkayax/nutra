@@ -35,10 +35,9 @@ import java.util.concurrent.Executors
 
 class CatalogClassificationExhaustiveTest {
 
-    private val classifier = FoodCulinaryClassifier()
+    private val classifier get() = TestCatalogFixtures.classifier
 
-    private fun indexedCatalog(): List<FoodItem> =
-        TurkishFoodSeedCatalog.initialFoods.mapIndexed { idx, item -> item.copy(id = idx + 1L) }
+    private fun indexedCatalog(): List<FoodItem> = TestCatalogFixtures.indexedFoods
 
     @Test
     fun all621CatalogFoods_classifyWithValidFiniteBoundsAndUniqueFeedbackKeys() {

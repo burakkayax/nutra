@@ -5,7 +5,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nutra.app.core.datastore.UserPreferencesDataStore
-import com.nutra.app.core.designsystem.NutraFormatters
+import com.nutra.app.core.common.NutraFormatters
 import com.nutra.app.domain.intelligence.FoodEligibilityPolicy
 import com.nutra.app.domain.model.DailyNutritionSummary
 import com.nutra.app.domain.model.DietaryProfile
@@ -702,53 +702,26 @@ class DashboardViewModel @Inject constructor(
         fatPerServing: Float,
         baseUnit: String = "g",
     ) {
-        val trimmedName = name.trim()
-        if (trimmedName.isBlank()) {
-            emitSheetFeedback("Besin adı boş bırakılamaz")
-            return
-        }
-        if (!unitGrams.isFinite() || unitGrams < 1f || unitGrams > 5000f) {
-            emitSheetFeedback("Geçerli bir porsiyon miktarı gir (1 – 5000)")
-            return
-        }
-        if (!proteinPerServing.isFinite() || !carbsPerServing.isFinite() || !fatPerServing.isFinite() ||
-            caloriesPerServing < 0 || proteinPerServing < 0f || carbsPerServing < 0f || fatPerServing < 0f
-        ) {
-            emitSheetFeedback("Kalori ve makro değerleri sıfır veya pozitif geçerli sayılar olmalıdır")
-            return
-        }
-        val safeGrams = unitGrams.coerceIn(1f, 5000f)
-        val macroMassSum = proteinPerServing + carbsPerServing + fatPerServing
-        if (macroMassSum > safeGrams * 1.05f) {
-            emitSheetFeedback("Protein + karbonhidrat + yağ toplamı porsiyon miktarını aşamaz")
-            return
-        }
-        val factor = 100f / safeGrams
-        val kcalPer100 = (caloriesPerServing * factor).roundToInt().coerceAtLeast(0)
-        if (kcalPer100 > 950) {
-            emitSheetFeedback("100 birim başına kalori 950 kcal değerini aşamaz; porsiyon miktarını kontrol et")
-            return
+        val validation = CustomFoodValidator.validateAndBuild(
+            name = name,
+            unitLabel = unitLabel,
+            unitGrams = unitGrams,
+            caloriesPerServing = caloriesPerServing,
+            proteinPerServing = proteinPerServing,
+            carbsPerServing = carbsPerServing,
+            fatPerServing = fatPerServing,
+            baseUnit = baseUnit,
+        )
+        val newFood = when (validation) {
+            is CustomFoodValidationResult.Invalid -> {
+                emitSheetFeedback(validation.errorMessage)
+                return
+            }
+            is CustomFoodValidationResult.Valid -> validation.food
         }
 
         val mealType = modalStateFlow.value.activeLoggingMealType ?: return
         if (!isSubmittingModalAction.compareAndSet(false, true)) return
-        val normalizedBase = ServingUnitLabels.normalizedBaseUnit(baseUnit)
-        val cleanUnitLabel = unitLabel.trim().ifBlank { "1 Porsiyon" }
-        val newFood = FoodItem(
-            name = trimmedName,
-            subtitle = "Özel Besin · $cleanUnitLabel",
-            category = FoodCategory.CUSTOM,
-            caloriesPer100g = kcalPer100,
-            proteinPer100g = (proteinPerServing * factor).coerceIn(0f, 100f),
-            carbsPer100g = (carbsPerServing * factor).coerceIn(0f, 100f),
-            fatPer100g = (fatPerServing * factor).coerceIn(0f, 100f),
-            defaultUnitLabel = cleanUnitLabel,
-            defaultUnitGrams = safeGrams,
-            baseUnit = normalizedBase,
-            isCustom = true,
-            isFavorite = true,
-            allergenVerified = false,
-        )
         val dateIso = selectedDateFlow.value.toString()
 
         viewModelScope.launch {

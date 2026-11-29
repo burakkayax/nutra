@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -37,18 +36,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.nutra.app.core.datastore.MAX_EXCLUDED_KEYWORDS
 import com.nutra.app.core.designsystem.NutraCard
 import com.nutra.app.core.designsystem.NutraChip
 import com.nutra.app.core.designsystem.NutraContentMaxWidth
-import com.nutra.app.core.designsystem.NutraDisabledAlpha
 import com.nutra.app.core.designsystem.NutraDivider
 import com.nutra.app.core.designsystem.NutraIconButton
 import com.nutra.app.core.designsystem.NutraSectionHeader
@@ -57,7 +50,7 @@ import com.nutra.app.core.designsystem.NutraSnackbarHost
 import com.nutra.app.core.designsystem.NutraSnackbarTone
 import com.nutra.app.core.designsystem.NutraStickyScreenHeader
 import com.nutra.app.core.designsystem.NutraStickySubScreenHeaderTopReservedPadding
-import com.nutra.app.core.designsystem.NutraSwitch
+import com.nutra.app.core.designsystem.NutraSwitchRow
 import com.nutra.app.core.designsystem.NutraTextField
 import com.nutra.app.core.designsystem.NutraTheme
 import com.nutra.app.core.designsystem.rememberAccessibleSnackbarTimeout
@@ -85,7 +78,6 @@ fun DietaryPreferencesScreen(
     onClearFeedback: () -> Unit = {},
 ) {
     val colors = NutraTheme.colors
-    val haptic = LocalHapticFeedback.current
     val dietary = profile.dietaryProfile
     var keywordInput by remember { mutableStateOf("") }
 
@@ -287,90 +279,28 @@ fun DietaryPreferencesScreen(
             Column(verticalArrangement = Arrangement.spacedBy(NutraTheme.spacing.md)) {
                 NutraSectionHeader(title = "Adaptif metabolizma ve güvenlik")
                 NutraCard(contentPadding = PaddingValues(NutraTheme.spacing.card)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(NutraTheme.shapes.sm)
-                            .toggleable(
-                                value = profile.adaptiveMetabolismEnabled && !isGuardrailActive,
-                                enabled = !isGuardrailActive,
-                                role = Role.Switch,
-                                onValueChange = { enabled ->
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onAdaptiveMetabolismEnabledChange(enabled)
-                                },
-                            )
-                            .padding(vertical = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(end = 12.dp)
-                                .graphicsLayer { alpha = if (isGuardrailActive) NutraDisabledAlpha else 1f },
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = "Adaptif kalori önerileri",
-                                style = NutraTheme.typography.label,
-                                color = colors.textPrimary,
-                            )
-                            Text(
-                                text = if (isGuardrailActive) {
-                                    "Koruyucu gözetim modu açıkken otomatik kalori önerileri devre dışıdır"
-                                } else {
-                                    "Kilo trendine göre kalori hedefi önerisi göster"
-                                },
-                                style = NutraTheme.typography.bodySmall,
-                                color = colors.textSecondary,
-                            )
-                        }
-                        NutraSwitch(
-                            checked = profile.adaptiveMetabolismEnabled && !isGuardrailActive,
-                            onCheckedChange = null,
-                            enabled = !isGuardrailActive,
-                        )
-                    }
+                    NutraSwitchRow(
+                        title = "Adaptif kalori önerileri",
+                        subtitle = if (isGuardrailActive) {
+                            "Koruyucu gözetim modu açıkken otomatik kalori önerileri devre dışıdır"
+                        } else {
+                            "Kilo trendine göre kalori hedefi önerisi göster"
+                        },
+                        checked = profile.adaptiveMetabolismEnabled && !isGuardrailActive,
+                        enabled = !isGuardrailActive,
+                        onCheckedChange = onAdaptiveMetabolismEnabledChange,
+                    )
 
                     NutraDivider(modifier = Modifier.padding(vertical = 14.dp))
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(NutraTheme.shapes.sm)
-                            .toggleable(
-                                value = dietary.specialHealthGuardrail,
-                                role = Role.Switch,
-                                onValueChange = { enabled ->
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onDietaryProfileChange(dietary.copy(specialHealthGuardrail = enabled))
-                                },
-                            )
-                            .padding(vertical = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f).padding(end = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = "Özel sağlık / Gözetim modu",
-                                style = NutraTheme.typography.label,
-                                color = colors.textPrimary,
-                            )
-                            Text(
-                                text = "Gebelik, emzirme veya tıbbi beslenme sürecinde otomatik kalori azaltma önerilerini kapatır",
-                                style = NutraTheme.typography.bodySmall,
-                                color = colors.textSecondary,
-                            )
-                        }
-                        NutraSwitch(
-                            checked = dietary.specialHealthGuardrail,
-                            onCheckedChange = null,
-                        )
-                    }
+                    NutraSwitchRow(
+                        title = "Özel sağlık / Gözetim modu",
+                        subtitle = "Gebelik, emzirme veya tıbbi beslenme sürecinde otomatik kalori azaltma önerilerini kapatır",
+                        checked = dietary.specialHealthGuardrail,
+                        onCheckedChange = { enabled ->
+                            onDietaryProfileChange(dietary.copy(specialHealthGuardrail = enabled))
+                        },
+                    )
 
                     if (profile.age < AdaptiveMetabolismEngine.MIN_ADULT_AGE) {
                         NutraDivider(modifier = Modifier.padding(vertical = 14.dp))

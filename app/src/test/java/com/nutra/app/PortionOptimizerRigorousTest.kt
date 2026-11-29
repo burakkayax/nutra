@@ -21,11 +21,10 @@ import kotlin.math.abs
 
 class PortionOptimizerRigorousTest {
 
-    private val classifier = FoodCulinaryClassifier()
+    private val classifier get() = TestCatalogFixtures.classifier
     private val optimizer = PortionOptimizer()
 
-    private fun indexedCatalog(): List<FoodItem> =
-        TurkishFoodSeedCatalog.initialFoods.mapIndexed { idx, item -> item.copy(id = idx + 1L) }
+    private fun indexedCatalog(): List<FoodItem> = TestCatalogFixtures.indexedFoods
 
     private fun makeBudget(
         calories: Int = 650,

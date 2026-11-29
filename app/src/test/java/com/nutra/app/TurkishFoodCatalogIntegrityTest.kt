@@ -84,7 +84,7 @@ class TurkishFoodCatalogIntegrityTest {
 
     @Test
     fun catalogSearch_findsBrandsTurkishCharsCommaTitlesAndApostrophes() {
-        val catalog = TurkishFoodSeedCatalog.initialFoods.mapIndexed { idx, f -> f.copy(id = idx + 1L) }
+        val catalog = TestCatalogFixtures.indexedFoods
         val engine = ContextualMealRankerAndComboEngine()
 
         val snackStats = engine.prepareMealUsageStats(emptyList(), MealType.SNACK)

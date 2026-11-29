@@ -5,7 +5,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nutra.app.core.datastore.UserPreferencesDataStore
-import com.nutra.app.core.designsystem.NutraFormatters
+import com.nutra.app.core.common.NutraFormatters
 import com.nutra.app.domain.metabolism.AdaptiveMetabolismEngine
 import com.nutra.app.domain.metabolism.CalorieTargetProposal
 import com.nutra.app.domain.metabolism.MetabolismAnalysisResult

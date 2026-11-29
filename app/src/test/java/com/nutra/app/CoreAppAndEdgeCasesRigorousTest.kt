@@ -10,7 +10,7 @@ import com.nutra.app.core.database.TurkishFoodSeedCatalog
 import com.nutra.app.core.database.WeightLogEntity
 import com.nutra.app.core.datastore.MAX_EXCLUDED_KEYWORDS
 import com.nutra.app.core.datastore.sanitizeDietaryProfileData
-import com.nutra.app.core.designsystem.NutraFormatters
+import com.nutra.app.core.common.NutraFormatters
 import com.nutra.app.core.di.AppModule
 import com.nutra.app.core.notification.WaterReminderBounds
 import com.nutra.app.core.notification.WaterReminderScheduleCalculator

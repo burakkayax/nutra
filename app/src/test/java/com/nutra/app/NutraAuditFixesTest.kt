@@ -4,7 +4,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.unit.Velocity
 import com.nutra.app.core.database.TurkishFoodSeedCatalog
-import com.nutra.app.core.designsystem.NutraFormatters
+import com.nutra.app.core.common.NutraFormatters
 import com.nutra.app.core.designsystem.createModalSheetNestedScrollGuard
 import com.nutra.app.domain.model.FoodCategory
 import com.nutra.app.domain.model.FoodItem
@@ -85,9 +85,7 @@ class NutraAuditFixesTest {
     @Test
     fun contextualCombos_produceValidSuggestionsAcrossAllMeals() {
         val engine = ContextualMealRankerAndComboEngine()
-        val catalog = TurkishFoodSeedCatalog.initialFoods.mapIndexed { idx, item ->
-            item.copy(id = idx + 1L)
-        }
+        val catalog = TestCatalogFixtures.indexedFoods
 
         for (meal in MealType.entries) {
             val combos = engine.buildSmartComboSuggestions(

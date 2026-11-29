@@ -15,7 +15,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.nutra.app.MainActivity
 import com.nutra.app.R
-import com.nutra.app.core.designsystem.NutraFormatters
+import com.nutra.app.core.common.NutraFormatters
 import com.nutra.app.domain.model.WaterReminderSettings
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.time.ZoneId

@@ -63,7 +63,7 @@ import com.nutra.app.core.designsystem.NutraCard
 import com.nutra.app.core.designsystem.NutraChip
 import com.nutra.app.core.designsystem.NutraDivider
 import com.nutra.app.core.designsystem.NutraEmptyState
-import com.nutra.app.core.designsystem.NutraFormatters
+import com.nutra.app.core.common.NutraFormatters
 import com.nutra.app.core.designsystem.NutraIconButton
 import com.nutra.app.core.designsystem.NutraIcons
 import com.nutra.app.core.designsystem.NutraSectionHeader

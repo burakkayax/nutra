@@ -1,7 +1,7 @@
 package com.nutra.app.domain.model
 
 import androidx.compose.runtime.Immutable
-import com.nutra.app.core.designsystem.NutraFormatters
+import com.nutra.app.core.common.NutraFormatters
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 import kotlin.math.roundToInt

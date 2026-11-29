@@ -33,15 +33,12 @@ import kotlin.math.abs
 
 class NutraIntelligenceEngineTest {
 
-    private val classifier = FoodCulinaryClassifier()
+    private val classifier get() = TestCatalogFixtures.classifier
     private val learner = UserEatingProfileLearner()
     private val optimizer = PortionOptimizer()
     private val engine = MealRecommendationEngine(classifier, learner, optimizer)
 
-    private fun loadIndexedCatalog(): List<FoodItem> =
-        TurkishFoodSeedCatalog.initialFoods.mapIndexed { index, item ->
-            item.copy(id = index + 1L)
-        }
+    private fun loadIndexedCatalog(): List<FoodItem> = TestCatalogFixtures.indexedFoods
 
     @Test
     fun culinaryClassifier_filtersCookingOnlyRawAndOilItemsFromReadyPool() {

@@ -1,4 +1,4 @@
-package com.nutra.app.core.designsystem
+package com.nutra.app.core.common
 
 import java.text.NumberFormat
 import java.time.LocalDate
@@ -8,6 +8,10 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+/**
+ * Pure Kotlin locale-aware formatters shared across domain and UI layers.
+ * Lives in `core.common` so `domain` never depends on `core.designsystem`.
+ */
 object NutraFormatters {
     val TR_LOCALE: Locale = Locale.forLanguageTag("tr-TR")
 
@@ -64,6 +68,12 @@ object NutraFormatters {
             "${tenths / 10},$frac"
         }
     }
+
+    fun formatMacroSummary(proteinGrams: Int, carbsGrams: Int, fatGrams: Int): String =
+        "P ${proteinGrams}g · K ${carbsGrams}g · Y ${fatGrams}g"
+
+    fun formatMacroSummary(proteinGrams: Float, carbsGrams: Float, fatGrams: Float): String =
+        "P ${formatMacroGrams(proteinGrams)}g · K ${formatMacroGrams(carbsGrams)}g · Y ${formatMacroGrams(fatGrams)}g"
 
     fun formatMultiplier(multiplier: Float): String {
         val safe = if (multiplier.isFinite()) multiplier else 1f

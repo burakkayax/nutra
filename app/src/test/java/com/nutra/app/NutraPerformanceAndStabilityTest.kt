@@ -1,7 +1,7 @@
 package com.nutra.app
 
 import com.nutra.app.core.database.TurkishFoodSeedCatalog
-import com.nutra.app.core.designsystem.NutraFormatters
+import com.nutra.app.core.common.NutraFormatters
 import com.nutra.app.domain.model.FoodCategory
 import com.nutra.app.domain.model.MealLogItem
 import com.nutra.app.domain.model.MealType

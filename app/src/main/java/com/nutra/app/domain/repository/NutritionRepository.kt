@@ -1,8 +1,6 @@
 package com.nutra.app.domain.repository
 
 import android.content.Context
-import androidx.annotation.VisibleForTesting
-import androidx.compose.runtime.Immutable
 import androidx.room.withTransaction
 import com.nutra.app.core.database.DailyMealTotalsTuple
 import com.nutra.app.core.database.FoodFeedbackEntity
@@ -12,8 +10,6 @@ import com.nutra.app.core.database.MealLogEntity
 import com.nutra.app.core.database.MetabolismSnapshotEntity
 import com.nutra.app.core.database.NutraDao
 import com.nutra.app.core.database.NutraDatabase
-import com.nutra.app.core.database.TurkishFoodSeedCatalog
-import com.nutra.app.core.database.WaterLogEntity
 import com.nutra.app.core.database.WeightLogEntity
 import com.nutra.app.core.datastore.UserPreferencesDataStore
 import com.nutra.app.domain.metabolism.DailyIntakeObservation
@@ -32,16 +28,13 @@ import com.nutra.app.domain.model.MealLogItem
 import com.nutra.app.domain.model.MealSummary
 import com.nutra.app.domain.model.MealType
 import com.nutra.app.domain.model.MetabolismSnapshotRecord
-import com.nutra.app.domain.model.ServingUnit
 import com.nutra.app.domain.model.ServingUnitLabels
 import com.nutra.app.domain.model.UserProfile
 import com.nutra.app.domain.model.WeightEntry
 import com.nutra.app.domain.usecase.TurkishTextNormalizer
 import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharedFlow
@@ -55,13 +48,6 @@ import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.ExperimentalSerializationApi
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.decodeFromStream
-import kotlinx.serialization.json.encodeToStream
-import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.time.Clock
@@ -73,263 +59,12 @@ import javax.inject.Singleton
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-@Immutable
-@Serializable
-data class NutraBackupPayload(
-    val version: Int = SUPPORTED_BACKUP_VERSION,
-    val exportedAtDateIso: String,
-    val userProfile: UserProfile,
-    val customFoods: List<FoodItem>,
-    val mealLogs: List<MealLogItem>,
-    val waterLogs: Map<String, Int>,
-    val weightEntries: List<WeightEntry>,
-    val goalHistory: List<GoalHistoryEntry> = emptyList(),
-    val foodFeedback: List<FoodFeedbackRecord> = emptyList(),
-)
-
-@Immutable
-data class BackupValidationReport(
-    val payload: NutraBackupPayload,
-    val validCustomFoods: Int,
-    val skippedCustomFoods: Int,
-    val validMealLogs: Int,
-    val skippedMealLogs: Int,
-    val validWaterDays: Int,
-    val skippedWaterDays: Int,
-    val validWeightEntries: Int,
-    val skippedWeightEntries: Int,
-    val validGoalHistory: Int,
-    val skippedGoalHistory: Int,
-    val validFoodFeedback: Int,
-    val skippedFoodFeedback: Int,
-    val warnings: List<String>,
-    val blockingError: String?,
-    val validFavoriteFoods: Int = 0,
-) {
-    val totalSkippedCount: Int
-        get() = skippedCustomFoods + skippedMealLogs + skippedWaterDays +
-            skippedWeightEntries + skippedGoalHistory + skippedFoodFeedback
-
-    @VisibleForTesting
-    val hasWarnings: Boolean
-        get() = warnings.isNotEmpty() || totalSkippedCount > 0
-}
-
-internal const val MIN_SUPPORTED_BACKUP_VERSION = 1
-internal const val SUPPORTED_BACKUP_VERSION = 2
-internal const val MAX_BACKUP_BYTES = 20 * 1024 * 1024 // 20 MiB
-internal const val MAX_JSON_NESTING_DEPTH = 16
-
-internal fun utf8BomOffset(bytes: ByteArray): Int =
-    if (bytes.size >= 3 &&
-        bytes[0] == 0xEF.toByte() &&
-        bytes[1] == 0xBB.toByte() &&
-        bytes[2] == 0xBF.toByte()
-    ) {
-        3
-    } else {
-        0
-    }
-
-internal fun isBlankUtf8(bytes: ByteArray): Boolean {
-    var i = utf8BomOffset(bytes)
-    while (i < bytes.size) {
-        val b = bytes[i].toInt() and 0xFF
-        if (b != 0x20 && b != 0x09 && b != 0x0A && b != 0x0D) return false
-        i++
-    }
-    return true
-}
-
-internal fun verifyJsonNestingDepth(bytes: ByteArray, maxDepth: Int = MAX_JSON_NESTING_DEPTH): Boolean {
-    var depth = 0
-    var inString = false
-    var escaped = false
-    var i = utf8BomOffset(bytes)
-    while (i < bytes.size) {
-        val b = bytes[i].toInt() and 0xFF
-        if (inString) {
-            if (escaped) {
-                escaped = false
-            } else if (b == 0x5C) { // '\\'
-                escaped = true
-            } else if (b == 0x22) { // '"'
-                inString = false
-            }
-            i++
-            continue
-        }
-        when (b) {
-            0x22 -> inString = true // '"'
-            0x7B, 0x5B -> { // '{', '['
-                depth++
-                if (depth > maxDepth) return false
-            }
-            0x7D, 0x5D -> { // '}', ']'
-                depth--
-                if (depth < 0) return false
-            }
-        }
-        i++
-    }
-    return depth == 0 && !inString
-}
-
-internal fun verifyJsonNestingDepth(rawJson: String, maxDepth: Int = MAX_JSON_NESTING_DEPTH): Boolean {
-    var depth = 0
-    var inString = false
-    var escaped = false
-    for (i in 0 until rawJson.length) {
-        val ch = rawJson[i]
-        if (inString) {
-            if (escaped) {
-                escaped = false
-            } else if (ch == '\\') {
-                escaped = true
-            } else if (ch == '"') {
-                inString = false
-            }
-            continue
-        }
-        when (ch) {
-            '"' -> inString = true
-            '{', '[' -> {
-                depth++
-                if (depth > maxDepth) return false
-            }
-            '}', ']' -> {
-                depth--
-                if (depth < 0) return false
-            }
-        }
-    }
-    return depth == 0
-}
-
-internal fun analyzeBackupPayload(payload: NutraBackupPayload): BackupValidationReport {
-    val warnings = mutableListOf<String>()
-    var blockingError: String? = null
-
-    if (payload.version !in MIN_SUPPORTED_BACKUP_VERSION..SUPPORTED_BACKUP_VERSION) {
-        blockingError = "Bu yedek sürümü (v${payload.version}) bu uygulama sürümüyle uyumlu değil."
-    }
-
-    val validCustom = payload.customFoods.count { it.isCustom && isValidBackupFood(it) }
-    val validFavorites = payload.customFoods.count { !it.isCustom && isValidBackupFood(it) }
-    val skippedCustom = payload.customFoods.count { !isValidBackupFood(it) }
-    val validMeals = payload.mealLogs.count { isValidBackupMealLog(it) }
-    val skippedMeals = payload.mealLogs.size - validMeals
-    val validWater = payload.waterLogs.keys.count(::isValidBackupIsoDate)
-    val skippedWater = payload.waterLogs.size - validWater
-    val validWeights = payload.weightEntries.count { isValidBackupWeightEntry(it) }
-    val skippedWeights = payload.weightEntries.size - validWeights
-    val validGoals = payload.goalHistory.count { isValidBackupIsoDate(it.effectiveDateIso) && it.calories > 0 }
-    val skippedGoals = payload.goalHistory.size - validGoals
-    val validFeedback = payload.foodFeedback.count { it.foodKey.isNotBlank() }
-    val skippedFeedback = payload.foodFeedback.size - validFeedback
-
-    if (blockingError == null) {
-        if (payload.mealLogs.isNotEmpty() && validMeals == 0) {
-            blockingError = "Yedek dosyasındaki öğün kayıtları geçersiz veya bozuk."
-        } else if (payload.waterLogs.isNotEmpty() && validWater == 0) {
-            blockingError = "Yedek dosyasındaki su kayıtları geçersiz veya bozuk."
-        } else if (payload.weightEntries.isNotEmpty() && validWeights == 0) {
-            blockingError = "Yedek dosyasındaki kilo kayıtları geçersiz veya bozuk."
-        } else if (payload.goalHistory.isNotEmpty() && validGoals == 0) {
-            blockingError = "Yedek dosyasındaki hedef geçmişi geçersiz veya bozuk."
-        }
-    }
-
-    if (skippedMeals > 0) warnings.add("$skippedMeals geçersiz öğün kaydı atlanacak.")
-    if (skippedWeights > 0) warnings.add("$skippedWeights geçersiz kilo kaydı atlanacak.")
-    if (skippedWater > 0) warnings.add("$skippedWater geçersiz su kaydı atlanacak.")
-    if (skippedCustom > 0) warnings.add("$skippedCustom geçersiz özel besin atlanacak.")
-    if (skippedGoals > 0) warnings.add("$skippedGoals geçersiz hedef geçmişi kaydı atlanacak.")
-    if (skippedFeedback > 0) warnings.add("$skippedFeedback geçersiz geri bildirim kaydı atlanacak.")
-
-    return BackupValidationReport(
-        payload = payload,
-        validCustomFoods = validCustom,
-        skippedCustomFoods = skippedCustom,
-        validMealLogs = validMeals,
-        skippedMealLogs = skippedMeals,
-        validWaterDays = validWater,
-        skippedWaterDays = skippedWater,
-        validWeightEntries = validWeights,
-        skippedWeightEntries = skippedWeights,
-        validGoalHistory = validGoals,
-        skippedGoalHistory = skippedGoals,
-        validFoodFeedback = validFeedback,
-        skippedFoodFeedback = skippedFeedback,
-        warnings = warnings,
-        blockingError = blockingError,
-        validFavoriteFoods = validFavorites,
-    )
-}
-
-internal @VisibleForTesting
-fun validateBackupPayload(payload: NutraBackupPayload): String? =
-    analyzeBackupPayload(payload).blockingError
-
-private fun isValidBackupFood(food: FoodItem): Boolean =
-    food.name.isNotBlank() &&
-        food.caloriesPer100g >= 0 &&
-        food.proteinPer100g.isFinite() && food.proteinPer100g >= 0f &&
-        food.carbsPer100g.isFinite() && food.carbsPer100g >= 0f &&
-        food.fatPer100g.isFinite() && food.fatPer100g >= 0f &&
-        food.defaultUnitGrams.isFinite() && food.defaultUnitGrams > 0f
-
-private fun isValidBackupMealLog(log: MealLogItem): Boolean =
-    log.foodName.isNotBlank() && isValidBackupIsoDate(log.dateIso)
-
-private fun isValidBackupWeightEntry(entry: WeightEntry): Boolean =
-    isValidBackupIsoDate(entry.dateIso) && entry.weightKg.isFinite() && entry.weightKg in 20f..400f
-
-internal fun sanitizeImportedGoalHistory(entry: GoalHistoryEntry): GoalHistoryEntry {
-    val safeTargetWeight = (if (entry.targetWeightKg.isFinite()) entry.targetWeightKg else 70f).coerceIn(30f, 300f)
-    return entry.copy(
-        id = 0L,
-        calories = entry.calories.coerceIn(1000, 6000),
-        proteinGrams = entry.proteinGrams.coerceIn(30, 400),
-        carbsGrams = entry.carbsGrams.coerceIn(20, 600),
-        fatGrams = entry.fatGrams.coerceIn(20, 250),
-        waterGoalMl = entry.waterGoalMl.coerceIn(1000, 7000),
-        targetWeightKg = safeTargetWeight,
-        timestampMillis = entry.timestampMillis.coerceAtLeast(0L),
-    )
-}
-
-internal fun remapAndSanitizeFoodFeedback(
-    record: FoodFeedbackRecord,
-    importedFoodIdMap: Map<Long, Long>,
-    nameToTargetId: Map<String, Long>,
-): FoodFeedbackRecord {
-    val remappedId = record.foodId?.let { importedFoodIdMap[it] }
-        ?: record.foodName.takeIf { it.isNotBlank() }?.let { nameToTargetId[TurkishTextNormalizer.normalize(it)] }
-        ?: record.foodId
-    val remappedKey = if (record.foodKey.startsWith("custom:") && remappedId != null && remappedId > 0L) {
-        val parts = record.foodKey.split(':', limit = 3)
-        val normSuffix = parts.getOrNull(2)?.takeIf { it.isNotBlank() }
-            ?: TurkishTextNormalizer.normalize(record.foodName)
-        if (normSuffix.isNotBlank()) "custom:$remappedId:$normSuffix" else record.foodKey.trim()
-    } else {
-        record.foodKey.trim()
-    }
-    return record.copy(
-        foodKey = remappedKey,
-        foodId = remappedId,
-        foodName = record.foodName.trim(),
-        acceptedCount = record.acceptedCount.coerceAtLeast(0),
-        dismissedCount = record.dismissedCount.coerceAtLeast(0),
-        lastSuggestedMillis = record.lastSuggestedMillis.coerceAtLeast(0L),
-        lastAcceptedMillis = record.lastAcceptedMillis.coerceAtLeast(0L),
-        updatedAtMillis = record.updatedAtMillis.coerceAtLeast(0L),
-    )
-}
-
-private fun isValidBackupIsoDate(dateIso: String): Boolean =
-    runCatching { LocalDate.parse(dateIso) }.isSuccess
-
+/**
+ * Facade coordinating Nutra's Room tables and DataStore preferences.
+ *
+ * Delegates catalog seeding/upgrades to [CatalogSeedSynchronizer] and JSON backup/restore
+ * (including NonCancellable snapshot rollback) to [BackupExportImportManager].
+ */
 @Singleton
 open class NutritionRepository internal constructor(
     private val appContext: Context,
@@ -345,20 +80,17 @@ open class NutritionRepository internal constructor(
         nutraDao: NutraDao,
         preferencesDataStore: UserPreferencesDataStore,
     ) : this(appContext, database, nutraDao, preferencesDataStore, Clock.systemDefaultZone())
+
     private val repositoryScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val seedMutex = Mutex()
     private val storageMutex = Mutex()
-
-    @Volatile
-    private var catalogVerified = false
-
-    private val backupJson by lazy {
-        Json {
-            prettyPrint = true
-            ignoreUnknownKeys = true
-            coerceInputValues = true
-        }
-    }
+    private val catalogSeedSynchronizer = CatalogSeedSynchronizer(appContext, database, nutraDao)
+    private val backupManager = BackupExportImportManager(
+        database = database,
+        nutraDao = nutraDao,
+        preferencesDataStore = preferencesDataStore,
+        storageMutex = storageMutex,
+        ensureCatalogSeeded = ::ensureCatalogSeeded,
+    )
 
     private val goalsFlow = preferencesDataStore.userProfileFlow
         .map { it.goals }
@@ -423,96 +155,7 @@ open class NutritionRepository internal constructor(
             )
     }
 
-    suspend fun ensureCatalogSeeded() = withContext(Dispatchers.IO) {
-        if (catalogVerified) return@withContext
-        seedMutex.withLock {
-            if (!catalogVerified) {
-                val catalogSeedCount = nutraDao.countCatalogSeedFoods()
-                val legacySeeds = nutraDao.getLegacySeedFoods()
-                val minCatalogVersion = nutraDao.getMinSeedCatalogVersion() ?: 0
-                val needsCatalogUpgrade = catalogSeedCount < TurkishFoodSeedCatalog.EXPECTED_CATALOG_SIZE ||
-                    legacySeeds.isNotEmpty() ||
-                    minCatalogVersion < TurkishFoodSeedCatalog.CURRENT_CATALOG_VERSION
-
-                if (needsCatalogUpgrade) {
-                    try {
-                        val catalogEntities = TurkishFoodSeedCatalog.toEntities(appContext)
-                        database.withTransaction {
-                            val existingCatalogByCode = nutraDao.getCatalogSeedFoods()
-                                .mapNotNull { entity -> entity.catalogCode?.let { it to entity } }
-                                .toMap()
-
-                            if (legacySeeds.isEmpty() && existingCatalogByCode.isEmpty()) {
-                                nutraDao.insertFoods(catalogEntities)
-                            } else {
-                                val legacyFavNormNames = HashSet<String>()
-                                val legacyFavCodes = HashSet<String>()
-                                for (legacy in legacySeeds) {
-                                    if (legacy.isFavorite) {
-                                        val norm = TurkishTextNormalizer.normalize(legacy.name)
-                                        legacyFavNormNames.add(norm)
-                                        TurkishFoodSeedCatalog.LEGACY_NAME_TO_CATALOG_CODE[norm]?.let {
-                                            legacyFavCodes.add(it)
-                                        }
-                                    }
-                                }
-                                val preserveLegacyFavs = legacySeeds.isNotEmpty()
-                                val missingEntities = ArrayList<FoodItemEntity>()
-                                val updatedEntities = ArrayList<FoodItemEntity>()
-                                for (candidate in catalogEntities) {
-                                    val code = candidate.catalogCode ?: continue
-                                    val existing = existingCatalogByCode[code]
-                                    if (existing != null) {
-                                        // Upgrade seed metadata (Catalog v3 allergens, diet flags, clean names, servings)
-                                        // in-place while preserving existing primary key ID and user favorite flag.
-                                        if (existing.catalogVersion < candidate.catalogVersion || !existing.allergenVerified) {
-                                            updatedEntities.add(
-                                                candidate.copy(
-                                                    id = existing.id,
-                                                    isFavorite = existing.isFavorite,
-                                                ),
-                                            )
-                                        }
-                                    } else if (preserveLegacyFavs) {
-                                        val normName = TurkishTextNormalizer.normalize(candidate.name)
-                                        val wasFav = code in legacyFavCodes || normName in legacyFavNormNames
-                                        missingEntities.add(candidate.copy(isFavorite = wasFav))
-                                    } else {
-                                        missingEntities.add(candidate)
-                                    }
-                                }
-                                if (updatedEntities.isNotEmpty()) {
-                                    nutraDao.updateFoods(updatedEntities)
-                                }
-                                if (missingEntities.isNotEmpty()) {
-                                    nutraDao.insertFoods(missingEntities)
-                                }
-                                if (legacySeeds.isNotEmpty()) {
-                                    val updatedCatalog = nutraDao.getCatalogSeedFoods()
-                                    val idByCode = updatedCatalog
-                                        .mapNotNull { e -> e.catalogCode?.let { it to e.id } }
-                                        .toMap()
-                                    val idByNormName = updatedCatalog
-                                        .associate { TurkishTextNormalizer.normalize(it.name) to it.id }
-
-                                    for (legacy in legacySeeds) {
-                                        val legacyNorm = TurkishTextNormalizer.normalize(legacy.name)
-                                        val targetCode = TurkishFoodSeedCatalog.LEGACY_NAME_TO_CATALOG_CODE[legacyNorm]
-                                        val targetId = targetCode?.let { idByCode[it] } ?: idByNormName[legacyNorm]
-                                        nutraDao.remapMealLogFoodId(legacy.id, targetId)
-                                    }
-                                    nutraDao.deleteLegacySeedFoods()
-                                }
-                            }
-                        }
-                    } finally {
-                        TurkishFoodSeedCatalog.releaseCache()
-                    }
-                }
-                catalogVerified = true
-            }
-        }
-    }
+    suspend fun ensureCatalogSeeded() = catalogSeedSynchronizer.ensureCatalogSeeded()
 
     fun observeAllFoods(): Flow<List<FoodItem>> = sharedAllFoodsFlow
 
@@ -614,7 +257,6 @@ open class NutritionRepository internal constructor(
         todayIso: String = LocalDate.now().toString(),
     ) = withContext(Dispatchers.IO) {
         storageMutex.withLock {
-            // Single atomic DataStore write for both updated goals and review date
             preferencesDataStore.updateGoalsAndAdaptiveReview(proposedGoals, todayIso)
             recordGoalHistoryLocked(
                 goals = proposedGoals,
@@ -791,7 +433,6 @@ open class NutritionRepository internal constructor(
 
     fun observeDailySummary(dateIso: String): Flow<DailyNutritionSummary> {
         val mealsFlow = observeMealsGroupedForDate(dateIso)
-
         val waterMlFlow = nutraDao.observeWaterForDate(dateIso)
             .map { it?.waterMl ?: 0 }
             .distinctUntilChanged()
@@ -961,7 +602,11 @@ open class NutritionRepository internal constructor(
     ): MealLogItem {
         val isRawUnitMode = ServingUnitLabels.isRawUnitLabel(unitLabel)
         val finiteMultiplier = if (multiplier.isFinite()) multiplier else if (isRawUnitMode) 100f else 1f
-        val finiteUnitGrams = if (unitGrams.isFinite() && unitGrams > 0f) unitGrams else food.defaultUnitGrams.takeIf { it.isFinite() && it > 0f } ?: 100f
+        val finiteUnitGrams = if (unitGrams.isFinite() && unitGrams > 0f) {
+            unitGrams
+        } else {
+            food.defaultUnitGrams.takeIf { it.isFinite() && it > 0f } ?: 100f
+        }
         val safeMultiplier = if (isRawUnitMode) {
             finiteMultiplier.coerceIn(1f, 3000f)
         } else {
@@ -1187,420 +832,12 @@ open class NutritionRepository internal constructor(
         }
     }
 
-    private data class RoomBackupSnapshot(
-        val seedFavoritesById: Map<Long, Boolean>,
-        val customFoods: List<FoodItemEntity>,
-        val mealLogs: List<MealLogEntity>,
-        val waterLogs: List<WaterLogEntity>,
-        val weightLogs: List<WeightLogEntity>,
-        val goalHistory: List<GoalHistoryEntity>,
-        val foodFeedback: List<FoodFeedbackEntity>,
-        val metabolismSnapshots: List<MetabolismSnapshotEntity>,
-    )
+    suspend fun exportBackupToStream(outputStream: OutputStream): AppResult<Unit> =
+        backupManager.exportBackupToStream(outputStream)
 
-    private suspend fun captureRoomSnapshot(): RoomBackupSnapshot = database.withTransaction {
-        val allFoods = nutraDao.getAllFoodsSnapshot()
-        RoomBackupSnapshot(
-            seedFavoritesById = allFoods.filter { !it.isCustom }.associate { it.id to it.isFavorite },
-            customFoods = allFoods.filter { it.isCustom },
-            mealLogs = nutraDao.getAllMealLogsSnapshot(),
-            waterLogs = nutraDao.getAllWaterLogsSnapshot(),
-            weightLogs = nutraDao.getAllWeightLogsSnapshot(),
-            goalHistory = nutraDao.getAllGoalHistorySnapshot(),
-            foodFeedback = nutraDao.getAllFoodFeedbackSnapshot(),
-            metabolismSnapshots = nutraDao.getAllMetabolismSnapshotsSnapshot(),
-        )
-    }
+    suspend fun inspectBackupStream(inputStream: InputStream): AppResult<BackupValidationReport> =
+        backupManager.inspectBackupStream(inputStream)
 
-    private suspend fun rollbackRoomSnapshot(snapshot: RoomBackupSnapshot) {
-        database.withTransaction {
-            nutraDao.clearSeedFavorites()
-            for ((seedId, isFav) in snapshot.seedFavoritesById) {
-                if (isFav) nutraDao.updateFavorite(seedId, true)
-            }
-            nutraDao.deleteAllCustomFoods()
-            if (snapshot.customFoods.isNotEmpty()) {
-                nutraDao.insertFoods(snapshot.customFoods)
-            }
-            nutraDao.deleteAllMealLogs()
-            if (snapshot.mealLogs.isNotEmpty()) {
-                nutraDao.insertMealLogs(snapshot.mealLogs)
-            }
-            nutraDao.deleteAllWaterLogs()
-            if (snapshot.waterLogs.isNotEmpty()) {
-                nutraDao.upsertWaterLogs(snapshot.waterLogs)
-            }
-            nutraDao.deleteAllWeightLogs()
-            if (snapshot.weightLogs.isNotEmpty()) {
-                nutraDao.insertWeightLogs(snapshot.weightLogs)
-            }
-            nutraDao.deleteAllGoalHistory()
-            if (snapshot.goalHistory.isNotEmpty()) {
-                nutraDao.insertGoalHistoryEntries(snapshot.goalHistory)
-            }
-            nutraDao.deleteAllFoodFeedback()
-            if (snapshot.foodFeedback.isNotEmpty()) {
-                nutraDao.upsertFoodFeedbackList(snapshot.foodFeedback)
-            }
-            nutraDao.deleteAllMetabolismSnapshots()
-            if (snapshot.metabolismSnapshots.isNotEmpty()) {
-                nutraDao.upsertMetabolismSnapshots(snapshot.metabolismSnapshots)
-            }
-        }
-    }
-
-    private suspend fun buildBackupPayloadLocked(): NutraBackupPayload {
-        val profile = preferencesDataStore.getSnapshot()
-        return database.withTransaction {
-            val allFoods = nutraDao.getAllFoodsSnapshot().map { it.toDomain() }
-            val customFoods = allFoods.filter { it.isCustom || it.isFavorite }
-            val mealLogs = nutraDao.getAllMealLogsSnapshot().map { it.toDomain() }
-            val waterLogs = nutraDao.getAllWaterLogsSnapshot().associate { it.dateIso to it.waterMl }
-            val weightEntries = nutraDao.getAllWeightLogsSnapshot().map { it.toDomain() }
-            val goalHistory = nutraDao.getAllGoalHistorySnapshot().map { it.toDomain() }
-            val foodFeedback = nutraDao.getAllFoodFeedbackSnapshot().map { it.toDomain() }
-            NutraBackupPayload(
-                version = SUPPORTED_BACKUP_VERSION,
-                exportedAtDateIso = LocalDate.now().toString(),
-                userProfile = profile,
-                customFoods = customFoods,
-                mealLogs = mealLogs,
-                waterLogs = waterLogs,
-                weightEntries = weightEntries,
-                goalHistory = goalHistory,
-                foodFeedback = foodFeedback,
-            )
-        }
-    }
-
-    @OptIn(ExperimentalSerializationApi::class)
-    suspend fun exportBackupToStream(outputStream: OutputStream): AppResult<Unit> = withContext(Dispatchers.IO) {
-        storageMutex.withLock {
-            try {
-                val snapshot = buildBackupPayloadLocked()
-                backupJson.encodeToStream(snapshot, outputStream)
-                outputStream.flush()
-                AppResult.Success(Unit)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                AppResult.Error("Yedek dosyası yazılamadı. Depolama iznini kontrol edip tekrar dene.", e)
-            }
-        }
-    }
-
-    @OptIn(ExperimentalSerializationApi::class)
-    suspend fun inspectBackupStream(inputStream: InputStream): AppResult<BackupValidationReport> = withContext(Dispatchers.IO) {
-        try {
-            val buffer = ByteArray(16 * 1024)
-            val baos = java.io.ByteArrayOutputStream()
-            var totalRead = 0
-            while (true) {
-                val read = inputStream.read(buffer)
-                if (read == -1) break
-                totalRead += read
-                if (totalRead > MAX_BACKUP_BYTES) {
-                    return@withContext AppResult.Error("Yedek dosyası izin verilen 20 MB sınırını aşıyor.")
-                }
-                baos.write(buffer, 0, read)
-            }
-            val bytes = baos.toByteArray()
-            if (bytes.isEmpty() || isBlankUtf8(bytes)) {
-                return@withContext AppResult.Error("Yedek dosyası boş veya okunamadı.")
-            }
-            if (!verifyJsonNestingDepth(bytes)) {
-                return@withContext AppResult.Error("Yedek dosyasının JSON yapısı bozuk veya aşırı iç içe.")
-            }
-            val bomOffset = utf8BomOffset(bytes)
-            val payload = backupJson.decodeFromStream<NutraBackupPayload>(
-                ByteArrayInputStream(bytes, bomOffset, bytes.size - bomOffset),
-            )
-            val report = analyzeBackupPayload(payload)
-            if (report.blockingError != null) {
-                AppResult.Error(report.blockingError)
-            } else {
-                AppResult.Success(report)
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            AppResult.Error("Yedek dosyası okunamadı. Geçerli bir Nutra JSON yedeği seçtiğinden emin ol.", e)
-        }
-    }
-
-    suspend fun importBackupPayload(payload: NutraBackupPayload): AppResult<Unit> = withContext(Dispatchers.IO) {
-        storageMutex.withLock {
-            val report = analyzeBackupPayload(payload)
-            if (report.blockingError != null) {
-                return@withLock AppResult.Error(report.blockingError)
-            }
-
-            ensureCatalogSeeded()
-            val previousRoomSnapshot = try {
-                captureRoomSnapshot()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                return@withLock AppResult.Error("Mevcut veriler yedeklenemediği için geri yükleme iptal edildi.", e)
-            }
-
-            try {
-                database.withTransaction {
-                    nutraDao.clearSeedFavorites()
-                    // Remove stale local custom foods so pre-existing custom rows never pollute restored state
-                    nutraDao.deleteAllCustomFoods()
-
-                    val existingFoods = nutraDao.getAllFoodsSnapshot()
-                    val existingById = existingFoods.associateBy { it.id }
-                    val existingSeedByCode = existingFoods
-                        .filter { !it.isCustom && !it.catalogCode.isNullOrBlank() }
-                        .associateBy { it.catalogCode!! }
-                    val existingByBarcode = existingFoods
-                        .filter { !it.barcode.isNullOrBlank() }
-                        .associateBy { it.barcode!! }
-                        .toMutableMap()
-                    val existingSeedByName = existingFoods
-                        .filter { !it.isCustom }
-                        .associateBy { TurkishTextNormalizer.normalize(it.name) }
-                    val restoredCustomByUid = HashMap<String, FoodItemEntity>()
-                    val restoredCustomByName = HashMap<String, FoodItemEntity>()
-                    val nameToTargetId = existingFoods
-                        .associate { TurkishTextNormalizer.normalize(it.name) to it.id }
-                        .toMutableMap()
-                    for ((legacyNorm, targetCode) in TurkishFoodSeedCatalog.LEGACY_NAME_TO_CATALOG_CODE) {
-                        val targetEntity = existingSeedByCode[targetCode] ?: continue
-                        nameToTargetId.putIfAbsent(legacyNorm, targetEntity.id)
-                    }
-                    val importedFoodIdMap = HashMap<Long, Long>()
-
-                    for (rawItem in payload.customFoods) {
-                        if (!isValidBackupFood(rawItem)) continue
-                        val normName = TurkishTextNormalizer.normalize(rawItem.name)
-                        if (normName.isBlank()) continue
-                        val normSearch = TurkishTextNormalizer.normalize("${rawItem.name} ${rawItem.brand.orEmpty()}")
-
-                        if (!rawItem.isCustom) {
-                            // Seed/catalog item: match by catalogCode, legacy code map, barcode, or seed name
-                            val seedMatch = rawItem.catalogCode?.takeIf { it.isNotBlank() }?.let { existingSeedByCode[it] }
-                                ?: TurkishFoodSeedCatalog.LEGACY_NAME_TO_CATALOG_CODE[normName]?.let { existingSeedByCode[it] }
-                                ?: rawItem.barcode?.takeIf { it.isNotBlank() }?.let { existingByBarcode[it] }?.takeIf { !it.isCustom }
-                                ?: existingSeedByName[normName]
-
-                            if (seedMatch != null) {
-                                if (seedMatch.isFavorite != rawItem.isFavorite) {
-                                    nutraDao.updateFavorite(seedMatch.id, rawItem.isFavorite)
-                                }
-                                if (rawItem.id > 0L) importedFoodIdMap[rawItem.id] = seedMatch.id
-                                nameToTargetId[normName] = seedMatch.id
-                            } else {
-                                // Unmatched legacy non-custom food: store safely as a custom food rather than a broken null-code seed
-                                val fallbackUid = rawItem.customUid?.takeIf { it.isNotBlank() }
-                                    ?: "IMPORTED_${UUID.randomUUID()}"
-                                val sanitizedCustom = sanitizeImportedCustomFood(rawItem, fallbackUid, normName, normSearch)
-                                val entity = FoodItemEntity.fromDomain(sanitizedCustom, normSearch)
-                                val newId = nutraDao.insertFood(entity)
-                                val inserted = entity.copy(id = newId)
-                                restoredCustomByUid[fallbackUid] = inserted
-                                restoredCustomByName[normName] = inserted
-                                if (rawItem.id > 0L) importedFoodIdMap[rawItem.id] = newId
-                                nameToTargetId[normName] = newId
-                            }
-                        } else {
-                            // Custom food: NEVER match against catalog seeds (prevents silent custom-food loss!)
-                            val uid = rawItem.customUid?.takeIf { it.isNotBlank() }
-                                ?: "CUSTOM_${UUID.randomUUID()}"
-                            val existingCustomMatch = restoredCustomByUid[uid] ?: restoredCustomByName[normName]
-                            val sanitizedCustom = sanitizeImportedCustomFood(rawItem, uid, normName, normSearch)
-                            if (existingCustomMatch != null) {
-                                val updatedEntity = FoodItemEntity.fromDomain(
-                                    item = sanitizedCustom.copy(id = existingCustomMatch.id),
-                                    normalizedText = normSearch,
-                                )
-                                nutraDao.updateFood(updatedEntity)
-                                restoredCustomByUid[uid] = updatedEntity
-                                restoredCustomByName[normName] = updatedEntity
-                                if (rawItem.id > 0L) importedFoodIdMap[rawItem.id] = existingCustomMatch.id
-                                nameToTargetId[normName] = existingCustomMatch.id
-                            } else {
-                                val entity = FoodItemEntity.fromDomain(sanitizedCustom.copy(id = 0L), normSearch)
-                                val newId = nutraDao.insertFood(entity)
-                                val inserted = entity.copy(id = newId)
-                                restoredCustomByUid[uid] = inserted
-                                restoredCustomByName[normName] = inserted
-                                if (!inserted.barcode.isNullOrBlank()) {
-                                    existingByBarcode[inserted.barcode] = inserted
-                                }
-                                if (rawItem.id > 0L) importedFoodIdMap[rawItem.id] = newId
-                                nameToTargetId[normName] = newId
-                            }
-                        }
-                    }
-
-                    nutraDao.deleteAllMealLogs()
-                    val mealEntities = payload.mealLogs
-                        .filter(::isValidBackupMealLog)
-                        .map { log ->
-                            val normFoodName = TurkishTextNormalizer.normalize(log.foodName)
-                            val mappedId = log.foodId?.let { oldId ->
-                                importedFoodIdMap[oldId] ?: existingById[oldId]
-                                    ?.takeIf { TurkishTextNormalizer.normalize(it.name) == normFoodName }
-                                    ?.id
-                            } ?: nameToTargetId[normFoodName]
-
-                            val isRawUnit = ServingUnitLabels.isRawUnitLabel(log.unitLabel)
-                            val safeMultiplier = if (log.multiplier.isFinite()) {
-                                if (isRawUnit) log.multiplier.coerceIn(1f, 10_000f) else log.multiplier.coerceIn(0.1f, 50f)
-                            } else {
-                                if (isRawUnit) 100f else 1f
-                            }
-                            val safeGrams = if (log.totalGrams.isFinite()) log.totalGrams.coerceIn(1f, 10_000f) else 100f
-                            val safeProtein = if (log.proteinGrams.isFinite()) log.proteinGrams.coerceIn(0f, 2_500f) else 0f
-                            val safeCarbs = if (log.carbsGrams.isFinite()) log.carbsGrams.coerceIn(0f, 2_500f) else 0f
-                            val safeFat = if (log.fatGrams.isFinite()) log.fatGrams.coerceIn(0f, 2_500f) else 0f
-
-                            MealLogEntity.fromDomain(
-                                log.copy(
-                                    id = 0L,
-                                    foodId = mappedId,
-                                    multiplier = safeMultiplier,
-                                    totalGrams = safeGrams,
-                                    calories = log.calories.coerceIn(0, 25_000),
-                                    proteinGrams = safeProtein,
-                                    carbsGrams = safeCarbs,
-                                    fatGrams = safeFat,
-                                    timestampMillis = log.timestampMillis.coerceAtLeast(0L),
-                                ),
-                            )
-                        }
-                    if (mealEntities.isNotEmpty()) {
-                        nutraDao.insertMealLogs(mealEntities)
-                    }
-
-                    nutraDao.deleteAllWaterLogs()
-                    val now = System.currentTimeMillis()
-                    val waterEntities = payload.waterLogs
-                        .filterKeys(::isValidBackupIsoDate)
-                        .map { (dateIso, ml) ->
-                            WaterLogEntity(
-                                dateIso = dateIso,
-                                waterMl = ml.coerceIn(0, 10000),
-                                updatedAtMillis = now,
-                            )
-                        }
-                    if (waterEntities.isNotEmpty()) {
-                        nutraDao.upsertWaterLogs(waterEntities)
-                    }
-
-                    nutraDao.deleteAllWeightLogs()
-                    val weightEntities = payload.weightEntries
-                        .filter(::isValidBackupWeightEntry)
-                        .map {
-                            WeightLogEntity(
-                                dateIso = it.dateIso,
-                                weightKg = it.weightKg.coerceIn(30f, 300f),
-                                timestampMillis = it.timestampMillis.coerceAtLeast(0L),
-                            )
-                        }
-                    if (weightEntities.isNotEmpty()) {
-                        nutraDao.insertWeightLogs(weightEntities)
-                    }
-
-                    nutraDao.deleteAllGoalHistory()
-                    val goalHistoryEntities = payload.goalHistory
-                        .filter { isValidBackupIsoDate(it.effectiveDateIso) && it.calories > 0 }
-                        .map { GoalHistoryEntity.fromDomain(sanitizeImportedGoalHistory(it)) }
-                    if (goalHistoryEntities.isNotEmpty()) {
-                        nutraDao.insertGoalHistoryEntries(goalHistoryEntities)
-                    }
-
-                    nutraDao.deleteAllFoodFeedback()
-                    val feedbackEntities = payload.foodFeedback
-                        .filter { it.foodKey.isNotBlank() }
-                        .map { record ->
-                            FoodFeedbackEntity.fromDomain(
-                                remapAndSanitizeFoodFeedback(
-                                    record = record,
-                                    importedFoodIdMap = importedFoodIdMap,
-                                    nameToTargetId = nameToTargetId,
-                                ),
-                            )
-                        }
-                    if (feedbackEntities.isNotEmpty()) {
-                        nutraDao.upsertFoodFeedbackList(feedbackEntities)
-                    }
-
-                    nutraDao.deleteAllMetabolismSnapshots()
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                return@withLock AppResult.Error("Veritabanı geri yüklenirken hata oluştu; mevcut kayıtların korundu.", e)
-            }
-
-            // Phase 2: Restore DataStore profile; if DataStore fails or coroutine is cancelled, rollback Room atomically under NonCancellable
-            try {
-                preferencesDataStore.restoreProfile(payload.userProfile)
-                AppResult.Success(Unit)
-            } catch (e: CancellationException) {
-                withContext(NonCancellable) {
-                    runCatching { rollbackRoomSnapshot(previousRoomSnapshot) }
-                }
-                throw e
-            } catch (e: Exception) {
-                withContext(NonCancellable) {
-                    runCatching { rollbackRoomSnapshot(previousRoomSnapshot) }
-                }
-                AppResult.Error("Profil ayarları geri yüklenemedi; önceki tüm verilerin güvenle geri alındı.", e)
-            }
-        }
-    }
-
-    private fun sanitizeOptionalNutrient(value: Float?, maxBound: Float): Float? =
-        value?.takeIf { it.isFinite() }?.coerceIn(0f, maxBound)
-
-    private fun sanitizeImportedCustomFood(
-        raw: FoodItem,
-        uid: String,
-        normName: String,
-        normSearch: String,
-    ): FoodItem = raw.copy(
-        id = 0L,
-        name = raw.name.trim(),
-        subtitle = raw.subtitle.trim(),
-        caloriesPer100g = raw.caloriesPer100g.coerceIn(0, 1200),
-        proteinPer100g = (if (raw.proteinPer100g.isFinite()) raw.proteinPer100g else 0f).coerceIn(0f, 100f),
-        carbsPer100g = (if (raw.carbsPer100g.isFinite()) raw.carbsPer100g else 0f).coerceIn(0f, 100f),
-        fatPer100g = (if (raw.fatPer100g.isFinite()) raw.fatPer100g else 0f).coerceIn(0f, 100f),
-        defaultUnitLabel = raw.defaultUnitLabel.trim().ifBlank { "1 Porsiyon" },
-        defaultUnitGrams = (if (raw.defaultUnitGrams.isFinite()) raw.defaultUnitGrams else 100f).coerceIn(1f, 5000f),
-        alternateUnits = raw.alternateUnits
-            .asSequence()
-            .mapNotNull { unit ->
-                val cleanLabel = unit.label.trim()
-                if (cleanLabel.isEmpty() || !unit.grams.isFinite() || unit.grams <= 0f) {
-                    null
-                } else {
-                    ServingUnit(label = cleanLabel.take(40), grams = unit.grams.coerceIn(1f, 5000f))
-                }
-            }
-            .distinctBy { it.label.lowercase(java.util.Locale.ROOT) }
-            .take(12)
-            .toList(),
-        saturatedFatPer100g = sanitizeOptionalNutrient(raw.saturatedFatPer100g, 100f),
-        sugarPer100g = sanitizeOptionalNutrient(raw.sugarPer100g, 100f),
-        fiberPer100g = sanitizeOptionalNutrient(raw.fiberPer100g, 100f),
-        saltPer100g = sanitizeOptionalNutrient(raw.saltPer100g, 100f),
-        sodiumMgPer100g = sanitizeOptionalNutrient(raw.sodiumMgPer100g, 50_000f),
-        calciumMgPer100g = sanitizeOptionalNutrient(raw.calciumMgPer100g, 20_000f),
-        potassiumMgPer100g = sanitizeOptionalNutrient(raw.potassiumMgPer100g, 20_000f),
-        ironMgPer100g = sanitizeOptionalNutrient(raw.ironMgPer100g, 5_000f),
-        vitaminCMgPer100g = sanitizeOptionalNutrient(raw.vitaminCMgPer100g, 10_000f),
-        isCustom = true,
-        catalogCode = null,
-        allergenVerified = false,
-        customUid = uid,
-        baseUnit = ServingUnitLabels.normalizedBaseUnit(raw.baseUnit),
-        normalizedName = normName,
-        normalizedSearchText = normSearch,
-    )
+    suspend fun importBackupPayload(payload: NutraBackupPayload): AppResult<Unit> =
+        backupManager.importBackupPayload(payload)
 }

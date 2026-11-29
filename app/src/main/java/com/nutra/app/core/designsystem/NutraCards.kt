@@ -1,5 +1,7 @@
 package com.nutra.app.core.designsystem
 
+import com.nutra.app.core.common.NutraFormatters
+
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring

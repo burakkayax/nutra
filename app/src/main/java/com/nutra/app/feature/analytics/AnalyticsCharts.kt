@@ -9,7 +9,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,9 +20,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Text
@@ -34,20 +30,16 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
-import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -55,13 +47,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.nutra.app.core.common.NutraFormatters
 import com.nutra.app.core.designsystem.NutraButton
 import com.nutra.app.core.designsystem.NutraButtonSize
 import com.nutra.app.core.designsystem.NutraButtonStyle
 import com.nutra.app.core.designsystem.NutraCard
+import com.nutra.app.core.designsystem.NutraChartLegendItem
+import com.nutra.app.core.designsystem.NutraChartPrimitives
 import com.nutra.app.core.designsystem.NutraColors
 import com.nutra.app.core.designsystem.NutraEmptyState
-import com.nutra.app.core.designsystem.NutraFormatters
 import com.nutra.app.core.designsystem.NutraIcons
 import com.nutra.app.core.designsystem.NutraTheme
 import com.nutra.app.core.designsystem.nutraChartScrub
@@ -71,8 +65,6 @@ import kotlinx.coroutines.flow.StateFlow
 
 private val CalorieValueProvider: (DailyAnalyticsPoint) -> Int = { it.calories }
 private val WaterValueProvider: (DailyAnalyticsPoint) -> Int = { it.waterMl }
-
-private val BarTargetDashEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -167,9 +159,9 @@ internal fun HapticScrubbingCalorieChartCard(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            LegendItem(color = colors.accent, text = "Hedef içi", isDot = true)
-            LegendItem(color = colors.warning, text = "Hedef fazlası", isDot = true)
-            LegendItem(color = colors.textTertiary, text = "Hedef", isDashed = true)
+            NutraChartLegendItem(color = colors.accent, text = "Hedef içi", isDot = true)
+            NutraChartLegendItem(color = colors.warning, text = "Hedef fazlası", isDot = true)
+            NutraChartLegendItem(color = colors.textTertiary, text = "Hedef", isDashed = true)
         }
     }
 }
@@ -325,8 +317,8 @@ internal fun HapticScrubbingWaterChartCard(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            LegendItem(color = colors.water, text = "Tüketilen", isDot = true)
-            LegendItem(color = colors.textTertiary, text = "Hedef", isDashed = true)
+            NutraChartLegendItem(color = colors.water, text = "Tüketilen", isDot = true)
+            NutraChartLegendItem(color = colors.textTertiary, text = "Hedef", isDashed = true)
         }
     }
 }
@@ -662,7 +654,7 @@ private fun BarChartCanvas(
                         start = Offset(0f, targetY),
                         end = Offset(size.width, targetY),
                         strokeWidth = strokePx,
-                        pathEffect = BarTargetDashEffect,
+                        pathEffect = NutraChartPrimitives.TargetDashEffect,
                     )
                     if (count == 0) return@onDrawBehind
 
@@ -706,60 +698,4 @@ private fun BarChartCanvas(
                 }
             },
     )
-}
-
-@Composable
-internal fun LegendItem(
-    color: Color,
-    text: String,
-    isDashed: Boolean = false,
-    isDot: Boolean = false,
-) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        when {
-            isDot -> {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(color),
-                )
-            }
-            isDashed -> {
-                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Box(
-                        modifier = Modifier
-                            .width(5.dp)
-                            .height(2.dp)
-                            .clip(NutraTheme.shapes.pill)
-                            .background(color),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .width(5.dp)
-                            .height(2.dp)
-                            .clip(NutraTheme.shapes.pill)
-                            .background(color),
-                    )
-                }
-            }
-            else -> {
-                Box(
-                    modifier = Modifier
-                        .width(12.dp)
-                        .height(2.5.dp)
-                        .clip(NutraTheme.shapes.pill)
-                        .background(color),
-                )
-            }
-        }
-        Text(
-            text = text,
-            style = NutraTheme.typography.caption,
-            color = NutraTheme.colors.textTertiary,
-        )
-    }
 }

@@ -36,6 +36,27 @@ data class MacroGoalBounds(
 class NutritionCalculatorUseCase @Inject constructor() {
 
     /**
+     * Single canonical Mifflin-St Jeor BMR implementation shared across goal calculation
+     * and the adaptive metabolism engine.
+     */
+    fun computeMifflinBmr(
+        sex: BiologicalSex,
+        age: Int,
+        heightCm: Int,
+        weightKg: Float,
+    ): Float {
+        val safeWeight = (if (weightKg.isFinite()) weightKg else 75f)
+            .coerceIn(BodyMetricBounds.MIN_WEIGHT_KG, BodyMetricBounds.MAX_WEIGHT_KG)
+        val safeHeight = heightCm.coerceIn(120, 230)
+        val safeAge = age.coerceIn(BodyMetricBounds.MIN_AGE, 100)
+        val sexConstant = when (sex) {
+            BiologicalSex.MALE -> 5f
+            BiologicalSex.FEMALE -> -161f
+        }
+        return (10f * safeWeight) + (6.25f * safeHeight) - (5f * safeAge) + sexConstant
+    }
+
+    /**
      * Calculates daily Calorie, Protein, Carbohydrate, Fat, and Water targets
      * using the Mifflin-St Jeor equation.
      *
@@ -52,17 +73,16 @@ class NutritionCalculatorUseCase @Inject constructor() {
     ): MacroGoals {
         val safeWeight = (if (weightKg.isFinite()) weightKg else 75f)
             .coerceIn(BodyMetricBounds.MIN_WEIGHT_KG, BodyMetricBounds.MAX_WEIGHT_KG)
-        val safeHeight = heightCm.coerceIn(120, 230)
         val safeAge = age.coerceIn(BodyMetricBounds.MIN_AGE, 100)
         val isAdolescent = safeAge < BodyMetricBounds.ADULT_MIN_AGE
         val effectiveGoalType = if (isAdolescent) GoalType.MAINTAIN else goalType
 
-        val sexConstant = when (sex) {
-            BiologicalSex.MALE -> 5f
-            BiologicalSex.FEMALE -> -161f
-        }
-
-        val bmr = (10f * safeWeight) + (6.25f * safeHeight) - (5f * safeAge) + sexConstant
+        val bmr = computeMifflinBmr(
+            sex = sex,
+            age = safeAge,
+            heightCm = heightCm,
+            weightKg = safeWeight,
+        )
         val tdee = bmr * activityLevel.multiplier
         val effectiveDelta = if (isAdolescent) 0 else effectiveGoalType.calorieDelta
         val rawCalories = (tdee + effectiveDelta).roundToInt()

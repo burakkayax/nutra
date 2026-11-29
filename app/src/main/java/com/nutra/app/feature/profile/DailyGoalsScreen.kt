@@ -38,7 +38,7 @@ import com.nutra.app.core.designsystem.NutraButtonStyle
 import com.nutra.app.core.designsystem.NutraCard
 import com.nutra.app.core.designsystem.NutraContentMaxWidth
 import com.nutra.app.core.designsystem.NutraDivider
-import com.nutra.app.core.designsystem.NutraFormatters
+import com.nutra.app.core.common.NutraFormatters
 import com.nutra.app.core.designsystem.NutraMetricStepperRow
 import com.nutra.app.core.designsystem.NutraNumericInputDialog
 import com.nutra.app.core.designsystem.NutraSectionHeader
@@ -55,6 +55,7 @@ import com.nutra.app.domain.model.GoalChangeSource
 import com.nutra.app.domain.model.MacroGoals
 import com.nutra.app.domain.model.UserProfile
 import com.nutra.app.domain.usecase.MacroGoalBounds
+import com.nutra.app.domain.usecase.MacroGoalScaler
 import com.nutra.app.domain.usecase.NutritionCalculatorUseCase
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
@@ -88,6 +89,7 @@ fun DailyGoalsScreen(
     val haptic = LocalHapticFeedback.current
     val calculator = remember { NutritionCalculatorUseCase() }
     val bounds = remember { MacroGoalBounds() }
+    val goalScaler = remember(calculator, bounds) { MacroGoalScaler(calculator, bounds) }
     val initialGoals = profile.goals
 
     var calories by rememberSaveable { mutableIntStateOf(initialGoals.calories) }
@@ -105,8 +107,6 @@ fun DailyGoalsScreen(
         waterMl = profile.goals.waterMl
     }
 
-    var calorieScalingBaseline by remember { mutableStateOf<MacroGoals?>(null) }
-    var lastCalorieScaledGoals by remember { mutableStateOf<MacroGoals?>(null) }
     var activeGoalField by remember { mutableStateOf<DailyGoalField?>(null) }
 
     val draftGoals = MacroGoals(
@@ -131,42 +131,24 @@ fun DailyGoalsScreen(
     }
 
     fun applyCalorieTarget(targetCalories: Int) {
-        val current = draftGoals
-        if (lastCalorieScaledGoals != current) {
-            calorieScalingBaseline = current
-        }
-        val baseline = calorieScalingBaseline ?: current.also { calorieScalingBaseline = it }
-        val scaled = calculator.scaleMacrosForCalorieGoal(
-            baselineGoals = baseline,
-            targetCalories = targetCalories,
-            bounds = bounds,
-        ).copy(waterMl = current.waterMl)
-        lastCalorieScaledGoals = scaled
+        val scaled = goalScaler.scaleForCalories(draftGoals, targetCalories)
         applyGoals(scaled, GoalChangeSource.MANUAL)
     }
 
     fun updateMacro(transform: (MacroGoals) -> MacroGoals) {
-        calorieScalingBaseline = null
-        lastCalorieScaledGoals = null
-        val recalculated = calculator.recalculateCaloriesFromMacros(
-            goals = transform(draftGoals),
-            bounds = bounds,
-        )
+        val recalculated = goalScaler.recalculateFromMacros(transform(draftGoals))
         applyGoals(recalculated, GoalChangeSource.MANUAL)
     }
 
     fun updateWater(nextWaterMl: Int) {
-        val clamped = nextWaterMl.coerceIn(bounds.minWaterMl, bounds.maxWaterMl)
-        if (clamped == waterMl) return
-        waterMl = clamped
-        calorieScalingBaseline = calorieScalingBaseline?.copy(waterMl = clamped)
-        lastCalorieScaledGoals = lastCalorieScaledGoals?.copy(waterMl = clamped)
-        onGoalsChange(draftGoals.copy(waterMl = clamped), GoalChangeSource.MANUAL)
+        val updated = goalScaler.updateWater(draftGoals, nextWaterMl)
+        if (updated.waterMl == waterMl) return
+        waterMl = updated.waterMl
+        onGoalsChange(updated, GoalChangeSource.MANUAL)
     }
 
     fun recalculateFromProfile() {
-        calorieScalingBaseline = null
-        lastCalorieScaledGoals = null
+        goalScaler.resetBaseline()
         if (onRecalculateMifflin != null) {
             onRecalculateMifflin()
         } else {

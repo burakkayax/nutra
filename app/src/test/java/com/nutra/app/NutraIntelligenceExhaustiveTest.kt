@@ -36,13 +36,12 @@ import java.time.LocalTime
 
 class NutraIntelligenceExhaustiveTest {
 
-    private val classifier = FoodCulinaryClassifier()
+    private val classifier get() = TestCatalogFixtures.classifier
     private val learner = UserEatingProfileLearner()
     private val optimizer = PortionOptimizer()
     private val engine = MealRecommendationEngine(classifier, learner, optimizer)
 
-    private fun indexedCatalog(): List<FoodItem> =
-        TurkishFoodSeedCatalog.initialFoods.mapIndexed { idx, item -> item.copy(id = idx + 1L) }
+    private fun indexedCatalog(): List<FoodItem> = TestCatalogFixtures.indexedFoods
 
     private fun summaryWithLoggedMeals(
         dateIso: String,

@@ -13,6 +13,7 @@ import com.nutra.app.domain.model.UserProfile
 import com.nutra.app.domain.repository.NutritionRepository
 import com.nutra.app.domain.usecase.BodyMetricBounds
 import com.nutra.app.domain.usecase.MacroGoalBounds
+import com.nutra.app.domain.usecase.MacroGoalScaler
 import com.nutra.app.domain.usecase.NutritionCalculatorUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -70,8 +71,7 @@ class OnboardingViewModel @Inject constructor(
     }
 
     private val onboardingGoalBounds = MacroGoalBounds()
-
-    private var calorieScalingBaseline: MacroGoals? = null
+    private val macroGoalScaler = MacroGoalScaler(calculatorUseCase, onboardingGoalBounds)
 
     private fun restoreCustomGoals(): MacroGoals? {
         val cal = savedStateHandle.get<Int>(KEY_CUSTOM_CALORIES) ?: return null
@@ -224,12 +224,7 @@ class OnboardingViewModel @Inject constructor(
     fun setCustomCalories(calories: Int) {
         _uiState.update { state ->
             if (state.isAdolescentObservationMode) return@update state
-            val baseline = calorieScalingBaseline ?: state.customGoals.also { calorieScalingBaseline = it }
-            val updated = calculatorUseCase.scaleMacrosForCalorieGoal(
-                baselineGoals = baseline,
-                targetCalories = calories,
-                bounds = onboardingGoalBounds,
-            ).copy(waterMl = state.customGoals.waterMl)
+            val updated = macroGoalScaler.scaleForCalories(state.customGoals, calories)
             state.copy(customGoals = updated, isCustomized = true).also(::persistDraft)
         }
     }
@@ -256,10 +251,9 @@ class OnboardingViewModel @Inject constructor(
 
     fun setCustomWater(waterMl: Int) {
         _uiState.update { state ->
-            val nextWater = waterMl.coerceIn(onboardingGoalBounds.minWaterMl, onboardingGoalBounds.maxWaterMl)
-            calorieScalingBaseline = calorieScalingBaseline?.copy(waterMl = nextWater)
+            val updated = macroGoalScaler.updateWater(state.customGoals, waterMl)
             state.copy(
-                customGoals = state.customGoals.copy(waterMl = nextWater),
+                customGoals = updated,
                 isCustomized = true,
             ).also(::persistDraft)
         }
@@ -267,19 +261,15 @@ class OnboardingViewModel @Inject constructor(
 
     private inline fun updateMacrosAndRecalculateCalories(transform: (MacroGoals) -> MacroGoals) {
         if (_uiState.value.isAdolescentObservationMode) return
-        calorieScalingBaseline = null
         _uiState.update { state ->
             if (state.isAdolescentObservationMode) return@update state
-            val updated = calculatorUseCase.recalculateCaloriesFromMacros(
-                goals = transform(state.customGoals),
-                bounds = onboardingGoalBounds,
-            )
+            val updated = macroGoalScaler.recalculateFromMacros(transform(state.customGoals))
             state.copy(customGoals = updated, isCustomized = true).also(::persistDraft)
         }
     }
 
     fun resetToMifflinFormula() {
-        calorieScalingBaseline = null
+        macroGoalScaler.resetBaseline()
         _uiState.update { state ->
             state.copy(customGoals = state.calculatedGoals, isCustomized = false).also(::persistDraft)
         }

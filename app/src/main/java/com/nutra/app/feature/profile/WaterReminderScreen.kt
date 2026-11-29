@@ -27,7 +27,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -40,7 +39,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -62,13 +60,13 @@ import com.nutra.app.core.designsystem.NutraDialog
 import com.nutra.app.core.designsystem.NutraDisabledAlpha
 import com.nutra.app.core.designsystem.NutraDivider
 import com.nutra.app.core.designsystem.NutraDot
-import com.nutra.app.core.designsystem.NutraFormatters
+import com.nutra.app.core.common.NutraFormatters
 import com.nutra.app.core.designsystem.NutraMetricStepperRow
 import com.nutra.app.core.designsystem.NutraNumericInputDialog
 import com.nutra.app.core.designsystem.NutraSectionHeader
 import com.nutra.app.core.designsystem.NutraStickyScreenHeader
 import com.nutra.app.core.designsystem.NutraStickySubScreenHeaderTopReservedPadding
-import com.nutra.app.core.designsystem.NutraSwitch
+import com.nutra.app.core.designsystem.NutraSwitchRow
 import com.nutra.app.core.designsystem.NutraTheme
 import com.nutra.app.core.designsystem.rememberHeaderCollapseFraction
 import com.nutra.app.core.notification.WaterReminderBounds
@@ -300,45 +298,22 @@ fun WaterReminderScreen(
             // 1. Master toggle card
             Column(verticalArrangement = Arrangement.spacedBy(NutraTheme.spacing.md)) {
                 NutraCard(contentPadding = PaddingValues(0.dp)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(NutraTheme.shapes.lg)
-                            .toggleable(
-                                value = enabled,
-                                role = Role.Switch,
-                                onValueChange = ::handleToggleEnabled,
-                            )
-                            .padding(horizontal = NutraTheme.spacing.card, vertical = NutraTheme.spacing.lg),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(end = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = "Su hatırlatıcı",
-                                style = NutraTheme.typography.label,
-                                color = colors.textPrimary,
-                            )
-                            Text(
-                                text = if (enabled) {
-                                    "~${WaterReminderScheduleCalculator.formatInterval(draftSettings.intervalMinutes)} aralıkla · ${WaterReminderScheduleCalculator.formatClock(draftSettings.startHour, draftSettings.startMinute)}–${WaterReminderScheduleCalculator.formatClock(draftSettings.endHour, draftSettings.endMinute)}"
-                                } else {
-                                    "Düzenli bildirim almak için aç"
-                                },
-                                style = NutraTheme.typography.bodySmall,
-                                color = colors.textSecondary,
-                            )
-                        }
-                        NutraSwitch(
-                            checked = enabled,
-                            onCheckedChange = null,
-                        )
-                    }
+                    NutraSwitchRow(
+                        title = "Su hatırlatıcı",
+                        subtitle = if (enabled) {
+                            "~${WaterReminderScheduleCalculator.formatInterval(draftSettings.intervalMinutes)} aralıkla · ${WaterReminderScheduleCalculator.formatClock(draftSettings.startHour, draftSettings.startMinute)}–${WaterReminderScheduleCalculator.formatClock(draftSettings.endHour, draftSettings.endMinute)}"
+                        } else {
+                            "Düzenli bildirim almak için aç"
+                        },
+                        checked = enabled,
+                        onCheckedChange = ::handleToggleEnabled,
+                        shape = NutraTheme.shapes.lg,
+                        contentPadding = PaddingValues(
+                            horizontal = NutraTheme.spacing.card,
+                            vertical = NutraTheme.spacing.lg,
+                        ),
+                        performHaptic = false,
+                    )
                 }
 
                 AnimatedVisibility(
@@ -557,50 +532,18 @@ fun WaterReminderScreen(
 
                         NutraDivider()
 
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(NutraTheme.shapes.sm)
-                                .toggleable(
-                                    value = stopWhenGoalReached,
-                                    enabled = enabled,
-                                    role = Role.Switch,
-                                    onValueChange = { next ->
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        if (next != stopWhenGoalReached) {
-                                            stopWhenGoalReached = next
-                                            persistSettings(nextStopWhenGoalReached = next)
-                                        }
-                                    },
-                                )
-                                .padding(vertical = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(end = 12.dp)
-                                    .graphicsLayer { alpha = sectionTitleAlpha },
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                Text(
-                                    text = "Hedefe ulaşınca durdur",
-                                    style = NutraTheme.typography.label,
-                                    color = colors.textPrimary,
-                                )
-                                Text(
-                                    text = "Günlük ${NutraFormatters.formatInt(waterGoalMl)} ml tamamlandığında bildirim gönderme",
-                                    style = NutraTheme.typography.bodySmall,
-                                    color = colors.textSecondary,
-                                )
-                            }
-                            NutraSwitch(
-                                checked = stopWhenGoalReached,
-                                onCheckedChange = null,
-                                enabled = enabled,
-                            )
-                        }
+                        NutraSwitchRow(
+                            title = "Hedefe ulaşınca durdur",
+                            subtitle = "Günlük ${NutraFormatters.formatInt(waterGoalMl)} ml tamamlandığında bildirim gönderme",
+                            checked = stopWhenGoalReached,
+                            enabled = enabled,
+                            onCheckedChange = { next ->
+                                if (next != stopWhenGoalReached) {
+                                    stopWhenGoalReached = next
+                                    persistSettings(nextStopWhenGoalReached = next)
+                                }
+                            },
+                        )
                     }
                 }
 

@@ -1,11 +1,6 @@
 package com.nutra.app.feature.analytics
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,46 +9,32 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -61,41 +42,29 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
-import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.nutra.app.core.common.NutraFormatters
 import com.nutra.app.core.designsystem.NutraButton
 import com.nutra.app.core.designsystem.NutraButtonSize
 import com.nutra.app.core.designsystem.NutraButtonStyle
 import com.nutra.app.core.designsystem.NutraCard
+import com.nutra.app.core.designsystem.NutraChartLegendItem
+import com.nutra.app.core.designsystem.NutraChartPrimitives
 import com.nutra.app.core.designsystem.NutraColors
-import com.nutra.app.core.designsystem.NutraDialog
 import com.nutra.app.core.designsystem.NutraDivider
 import com.nutra.app.core.designsystem.NutraEmptyState
-import com.nutra.app.core.designsystem.NutraFormatters
 import com.nutra.app.core.designsystem.NutraIcons
-import com.nutra.app.core.designsystem.NutraNumericInputDialog
-import com.nutra.app.core.designsystem.NutraStepperButton
 import com.nutra.app.core.designsystem.NutraTheme
 import com.nutra.app.core.designsystem.nutraChartScrub
 import com.nutra.app.domain.model.GoalType
 import com.nutra.app.domain.model.WeightTrendPoint
-import com.nutra.app.domain.usecase.BodyMetricBounds
 import java.time.LocalDate
-import java.time.temporal.ChronoUnit
 import kotlin.math.abs
-import kotlin.math.roundToInt
-import kotlin.math.sqrt
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.flow.StateFlow
-
-private val WEIGHT_QUICK_DELTAS = listOf(-1.0f, -0.5f, 0.5f, 1.0f)
-private val WeightPillPressSpring = spring<Float>(dampingRatio = 0.78f, stiffness = 700f)
-
-private val WeightTargetDashEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))
-private val WeightCursorDashEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
 
 private fun computeWeightXFractions(points: ImmutableList<WeightTrendPoint>): FloatArray {
     val count = points.size
@@ -163,67 +132,6 @@ internal fun resolveNearestXIndex(
         bestIdx--
     }
     return bestIdx
-}
-
-private fun buildMonotoneCubicPath(points: List<Offset>): Path = Path().apply {
-    val n = points.size
-    if (n == 0) return@apply
-    moveTo(points[0].x, points[0].y)
-    if (n == 1) return@apply
-    if (n == 2) {
-        lineTo(points[1].x, points[1].y)
-        return@apply
-    }
-
-    val dx = FloatArray(n - 1)
-    val slopes = FloatArray(n - 1)
-    for (i in 0 until n - 1) {
-        val step = points[i + 1].x - points[i].x
-        dx[i] = step
-        slopes[i] = if (step > 0.001f) (points[i + 1].y - points[i].y) / step else 0f
-    }
-
-    val m = FloatArray(n)
-    m[0] = slopes[0]
-    m[n - 1] = slopes[n - 2]
-    for (i in 1 until n - 1) {
-        m[i] = if (slopes[i - 1] * slopes[i] <= 0f) {
-            0f
-        } else {
-            (slopes[i - 1] + slopes[i]) * 0.5f
-        }
-    }
-
-    for (i in 0 until n - 1) {
-        val d = slopes[i]
-        if (abs(d) < 1e-6f) {
-            m[i] = 0f
-            m[i + 1] = 0f
-        } else {
-            val a = m[i] / d
-            val b = m[i + 1] / d
-            val mag = a * a + b * b
-            if (mag > 9f) {
-                val tau = 3f / sqrt(mag)
-                m[i] = tau * a * d
-                m[i + 1] = tau * b * d
-            }
-        }
-    }
-
-    for (i in 0 until n - 1) {
-        val h = dx[i] / 3f
-        val p0 = points[i]
-        val p1 = points[i + 1]
-        cubicTo(
-            p0.x + h,
-            p0.y + m[i] * h,
-            p1.x - h,
-            p1.y - m[i + 1] * h,
-            p1.x,
-            p1.y,
-        )
-    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -409,16 +317,16 @@ internal fun WeightTrendBezierCard(
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        LegendItem(
+                        NutraChartLegendItem(
                             color = colors.accent,
                             text = "Trend",
                         )
-                        LegendItem(
+                        NutraChartLegendItem(
                             color = colors.accent.copy(alpha = 0.45f),
                             text = "Tartı",
                             isDot = true,
                         )
-                        LegendItem(
+                        NutraChartLegendItem(
                             color = colors.accent.copy(alpha = 0.55f),
                             text = "Hedef",
                             isDashed = true,
@@ -655,7 +563,7 @@ private fun WeightTrendCanvas(
                     rawPoints.add(Offset(x, yFor(pt.rawWeightKg)))
                 }
 
-                val curvePath = buildMonotoneCubicPath(emaPoints)
+                val curvePath = NutraChartPrimitives.buildMonotoneCubicPath(emaPoints)
 
                 val fillPath = Path().apply {
                     addPath(curvePath)
@@ -697,7 +605,7 @@ private fun WeightTrendCanvas(
                             start = Offset(padX, targetLineY),
                             end = Offset(size.width - padX, targetLineY),
                             strokeWidth = targetStrokePx,
-                            pathEffect = WeightTargetDashEffect,
+                            pathEffect = NutraChartPrimitives.TargetDashEffect,
                         )
                     }
 
@@ -725,7 +633,7 @@ private fun WeightTrendCanvas(
                             start = Offset(focusOffset.x, 0f),
                             end = Offset(focusOffset.x, size.height),
                             strokeWidth = targetStrokePx,
-                            pathEffect = WeightCursorDashEffect,
+                            pathEffect = NutraChartPrimitives.CursorDashEffect,
                         )
                     }
 
@@ -742,202 +650,4 @@ private fun WeightTrendCanvas(
                 }
             },
     )
-}
-
-@Composable
-internal fun LogWeightDialog(
-    initialWeight: Float,
-    onDismiss: () -> Unit,
-    onSave: (Float) -> Unit,
-) {
-    val colors = NutraTheme.colors
-    val haptic = LocalHapticFeedback.current
-    var weight by rememberSaveable(initialWeight) {
-        mutableFloatStateOf(
-            initialWeight.coerceIn(BodyMetricBounds.MIN_WEIGHT_KG, BodyMetricBounds.MAX_WEIGHT_KG),
-        )
-    }
-    var showManualInput by rememberSaveable { mutableStateOf(false) }
-
-    if (showManualInput) {
-        NutraNumericInputDialog(
-            title = "Tartı",
-            initialValue = NutraFormatters.formatKg(weight),
-            unit = "kg",
-            rangeHint = "30,0 – 300,0 kg",
-            minValue = BodyMetricBounds.MIN_WEIGHT_KG.toDouble(),
-            maxValue = BodyMetricBounds.MAX_WEIGHT_KG.toDouble(),
-            allowDecimal = true,
-            onDismiss = { showManualInput = false },
-            onConfirm = { entered ->
-                weight = ((entered * 10.0).roundToInt()
-                    .coerceIn(BodyMetricBounds.MIN_WEIGHT_TENTHS, BodyMetricBounds.MAX_WEIGHT_TENTHS)) / 10f
-                showManualInput = false
-            },
-        )
-        return
-    }
-
-    NutraDialog(
-        onDismissRequest = onDismiss,
-        title = "Tartı ekle",
-        message = "Bugünkü kilonu kaydederek trend eğrini güncel tut.",
-        confirmText = "Kaydet",
-        onConfirm = { onSave(weight) },
-        dismissText = "Vazgeç",
-        onDismiss = onDismiss,
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            val reducedMotion = NutraTheme.reducedMotion
-            val weightPillInteraction = remember { MutableInteractionSource() }
-            val isWeightPillPressed by weightPillInteraction.collectIsPressedAsState()
-            val weightPillScaleState = animateFloatAsState(
-                targetValue = if (isWeightPillPressed && !reducedMotion) 0.97f else 1f,
-                animationSpec = if (reducedMotion) snap() else WeightPillPressSpring,
-                label = "weightPillPressScale",
-            )
-            Surface(
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    showManualInput = true
-                },
-                interactionSource = weightPillInteraction,
-                modifier = Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .heightIn(min = NutraButtonSize.Small.height)
-                    .graphicsLayer {
-                        val s = weightPillScaleState.value
-                        scaleX = s
-                        scaleY = s
-                    }
-                    .semantics {
-                        onClick(label = "Kilo değerini yaz") {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            showManualInput = true
-                            true
-                        }
-                    },
-                shape = NutraTheme.shapes.pill,
-                color = colors.surfaceMuted,
-                contentColor = colors.textPrimary,
-            ) {
-                Row(
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = NutraButtonSize.Small.height)
-                        .padding(horizontal = 20.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = "${NutraFormatters.formatKg(weight)} kg",
-                        style = NutraTheme.typography.numberLarge,
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.Edit,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
-
-            // Quick offset pills
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                WEIGHT_QUICK_DELTAS.forEach { delta ->
-                    val prefix = if (delta > 0f) "+" else ""
-                    val label = "$prefix${NutraFormatters.formatKg(delta)}"
-                    val offsetInteraction = remember { MutableInteractionSource() }
-                    val isOffsetPressed by offsetInteraction.collectIsPressedAsState()
-                    val offsetScaleState = animateFloatAsState(
-                        targetValue = if (isOffsetPressed && !reducedMotion) 0.97f else 1f,
-                        animationSpec = if (reducedMotion) snap() else WeightPillPressSpring,
-                        label = "weightOffsetPressScale",
-                    )
-                    Surface(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            weight = (((weight + delta) * 10f).roundToInt() / 10f)
-                                .coerceIn(BodyMetricBounds.MIN_WEIGHT_KG, BodyMetricBounds.MAX_WEIGHT_KG)
-                        },
-                        interactionSource = offsetInteraction,
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = NutraButtonSize.Small.height)
-                            .graphicsLayer {
-                                val s = offsetScaleState.value
-                                scaleX = s
-                                scaleY = s
-                            },
-                        shape = NutraTheme.shapes.pill,
-                        color = colors.surfaceMuted,
-                        contentColor = colors.textPrimary,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = NutraButtonSize.Small.height)
-                                .padding(horizontal = 4.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = label,
-                                style = NutraTheme.typography.labelSmall,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 0.1 kg precision stepper (supports press-and-hold auto-repeat)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                NutraStepperButton(
-                    icon = NutraIcons.Remove,
-                    contentDescription = "0,1 kg azalt",
-                    onClick = {
-                        weight = (((weight - 0.1f) * 10f).roundToInt() / 10f)
-                            .coerceIn(BodyMetricBounds.MIN_WEIGHT_KG, BodyMetricBounds.MAX_WEIGHT_KG)
-                    },
-                    size = NutraButtonSize.Small.height,
-                    containerColor = colors.surfaceMuted,
-                )
-                Box(
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .heightIn(min = 48.dp)
-                        .clip(NutraTheme.shapes.pill)
-                        .clickable(role = Role.Button, onClickLabel = "Kilo değerini yaz") {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            showManualInput = true
-                        }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "0,1 kg · dokunarak yaz",
-                        style = NutraTheme.typography.caption,
-                        color = colors.textSecondary,
-                    )
-                }
-                NutraStepperButton(
-                    icon = Icons.Rounded.Add,
-                    contentDescription = "0,1 kg artır",
-                    onClick = {
-                        weight = (((weight + 0.1f) * 10f).roundToInt() / 10f)
-                            .coerceIn(BodyMetricBounds.MIN_WEIGHT_KG, BodyMetricBounds.MAX_WEIGHT_KG)
-                    },
-                    size = NutraButtonSize.Small.height,
-                    containerColor = colors.surfaceMuted,
-                )
-            }
-        }
-    }
 }
