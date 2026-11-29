@@ -1,6 +1,7 @@
 package com.nutra.app.feature.logging
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
@@ -38,12 +39,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -96,7 +98,8 @@ internal fun CatalogAndSmartComboTab(
     onToggleFavorite: (FoodItem) -> Unit,
     onLogSmartCombo: (SmartComboSuggestion) -> Unit,
 ) {
-    val showSmartCombos = state.shouldShowSmartCombos
+    var isSearchFocused by remember { mutableStateOf(false) }
+    val showSmartCombos = state.shouldShowSmartCombos && !isSearchFocused
     val immutableRankedFoods = remember(state.rankedFoods) { state.rankedFoods.toImmutableList() }
     val immutableSmartCombos = remember(state.smartCombos) { state.smartCombos.toImmutableList() }
 
@@ -104,6 +107,7 @@ internal fun CatalogAndSmartComboTab(
         CatalogSearchField(
             searchQuery = searchQuery,
             onSearchQueryChange = onSearchQueryChange,
+            onSearchFocusChanged = { isSearchFocused = it },
             onOpenCustomFoodCreator = onOpenCustomFoodCreator,
         )
 
@@ -137,15 +141,17 @@ internal fun CatalogAndSmartComboTab(
 private fun CatalogSearchField(
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
+    onSearchFocusChanged: (Boolean) -> Unit,
     onOpenCustomFoodCreator: () -> Unit,
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
     val haptic = LocalHapticFeedback.current
+    val reducedMotion = NutraTheme.reducedMotion
     val addInteractionSource = remember { MutableInteractionSource() }
     val isAddPressed by addInteractionSource.collectIsPressedAsState()
     val addPressScaleState = animateFloatAsState(
-        targetValue = if (isAddPressed) 0.92f else 1f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 550f),
+        targetValue = if (isAddPressed && !reducedMotion) 0.92f else 1f,
+        animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 0.72f, stiffness = 550f),
         label = "customFoodAddPressScale",
     )
 
@@ -170,6 +176,7 @@ private fun CatalogSearchField(
                         size = 40.dp,
                         iconSize = 16.dp,
                         containerColor = NutraTheme.colors.surfaceElevated,
+                        expandTouchTarget = false,
                     )
                 }
             } else {
@@ -179,7 +186,9 @@ private fun CatalogSearchField(
             keyboardActions = KeyboardActions(
                 onSearch = { keyboardController?.hide() },
             ),
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .onFocusChanged { onSearchFocusChanged(it.isFocused) },
         )
 
         Box(
@@ -246,7 +255,7 @@ private fun CatalogCategoryChips(
         contentPadding = PaddingValues(horizontal = NutraTheme.spacing.screen),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        item(key = "cat_all") {
+        item(key = "cat_all", contentType = "category_chip") {
             NutraChip(
                 text = FoodCategory.ALL.title,
                 selected = !favoritesOnly && selectedCategory == FoodCategory.ALL,
@@ -254,7 +263,7 @@ private fun CatalogCategoryChips(
                 role = Role.Tab,
             )
         }
-        item(key = "cat_favorites") {
+        item(key = "cat_favorites", contentType = "category_chip") {
             NutraChip(
                 text = "Favoriler",
                 selected = favoritesOnly,
@@ -266,6 +275,7 @@ private fun CatalogCategoryChips(
         items(
             items = NON_ALL_FOOD_CATEGORIES,
             key = { it.name },
+            contentType = { "category_chip" },
         ) { cat ->
             NutraChip(
                 text = cat.title,
@@ -331,7 +341,11 @@ private fun CatalogFoodResultsList(
                         contentPadding = PaddingValues(horizontal = NutraTheme.spacing.screen),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        items(smartCombos, key = { it.id }) { combo ->
+                        items(
+                            items = smartCombos,
+                            key = { it.id },
+                            contentType = { "smart_combo_card" },
+                        ) { combo ->
                             NutraCard(
                                 color = sheetCardContainerColor(),
                                 shape = NutraTheme.shapes.md,

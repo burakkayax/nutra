@@ -1,7 +1,9 @@
 package com.nutra.app.feature.intelligence
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -23,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -81,6 +84,7 @@ import com.nutra.app.core.designsystem.NutraStickySubScreenHeaderTopReservedPadd
 import com.nutra.app.core.designsystem.NutraTheme
 import com.nutra.app.core.designsystem.rememberAccessibleSnackbarTimeout
 import com.nutra.app.core.designsystem.rememberHeaderCollapseFraction
+import com.nutra.app.domain.intelligence.HabitMaturity
 import com.nutra.app.domain.intelligence.MealRecommendation
 import com.nutra.app.domain.intelligence.RecommendedFoodPortion
 import com.nutra.app.domain.model.MealType
@@ -105,14 +109,24 @@ fun DashboardIntelligenceCard(
     }
     val pagerState = rememberPagerState(initialPage = defaultPageIndex) { pages.size }
 
-    LaunchedEffect(cardState.defaultMealType, pages.size) {
+    val reducedMotion = NutraTheme.reducedMotion
+    LaunchedEffect(cardState.defaultMealType, pages.size, reducedMotion) {
         val targetIdx = pages.indexOfFirst { it.mealType == cardState.defaultMealType }
         if (targetIdx >= 0 && targetIdx != pagerState.currentPage && !pagerState.isScrollInProgress) {
-            pagerState.animateScrollToPage(targetIdx)
+            if (reducedMotion) {
+                pagerState.scrollToPage(targetIdx)
+            } else {
+                pagerState.animateScrollToPage(targetIdx)
+            }
         }
     }
 
     val currentMealType = pages.getOrNull(pagerState.currentPage)?.mealType ?: cardState.defaultMealType
+    val subtitleText = when (cardState.maturity) {
+        HabitMaturity.NONE -> "Hedeflerine göre dengeli öğün önerileri"
+        HabitMaturity.EARLY -> "Alışkanlıklarını öğrenmeye başladık"
+        HabitMaturity.ESTABLISHED -> "Alışkanlıklarına göre kişiselleştirildi"
+    }
 
     NutraCard(
         modifier = modifier.fillMaxWidth(),
@@ -135,7 +149,7 @@ fun DashboardIntelligenceCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "Alışkanlıklarına göre kişiselleştirildi",
+                    text = subtitleText,
                     style = NutraTheme.typography.caption,
                     color = colors.textSecondary,
                     maxLines = 1,
@@ -183,7 +197,7 @@ fun DashboardIntelligenceCard(
                     Text(
                         text = page.mealType.title,
                         style = NutraTheme.typography.labelSmall,
-                        color = colors.accent,
+                        color = colors.onAccentSoft,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -256,9 +270,14 @@ fun NutraIntelligenceScreen(
         hasAction = hasUndoDislike,
     )
 
-    LaunchedEffect(state.selectedMealType) {
+    val reducedMotion = NutraTheme.reducedMotion
+    LaunchedEffect(state.selectedMealType, reducedMotion) {
         val targetIdx = MealType.entries.indexOf(state.selectedMealType).coerceAtLeast(0)
-        mealChipsListState.animateScrollToItem(targetIdx)
+        if (reducedMotion) {
+            mealChipsListState.scrollToItem(targetIdx)
+        } else {
+            mealChipsListState.animateScrollToItem(targetIdx)
+        }
     }
 
     LaunchedEffect(state.feedbackEventId, state.feedbackMessage) {
@@ -281,10 +300,14 @@ fun NutraIntelligenceScreen(
         ) {
             RecommendationsTabContent(
                 state = state,
-                viewModel = viewModel,
+                hasManualEdits = viewModel::hasManualEdits,
+                onAdjustPortion = viewModel::adjustRecommendationItemGrams,
+                onResetPortions = viewModel::resetRecommendationPortions,
+                onDislikeFood = viewModel::dislikeFood,
+                onLogRecommendation = { rec -> viewModel.logRecommendation(rec, onLogged = onLoggedMeal) },
+                onRefreshAlternatives = viewModel::refreshAlternatives,
                 listState = listState,
-                topPadding = maxOf(defaultTopPadding, measuredHeaderHeight + 6.dp),
-                onLoggedMeal = onLoggedMeal,
+                topPadding = maxOf(defaultTopPadding, measuredHeaderHeight + 8.dp),
             )
         }
 
@@ -295,15 +318,16 @@ fun NutraIntelligenceScreen(
             onNavigateBack = onNavigateBack,
             onHeaderHeightMeasured = { measuredHeaderHeight = it },
             modifier = Modifier.align(Alignment.TopCenter),
-            bottomContent = {
+            fullBleedBottomContent = {
                 LazyRow(
                     state = mealChipsListState,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 12.dp),
+                    contentPadding = PaddingValues(horizontal = NutraTheme.spacing.screen),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(MealType.entries, key = { it.name }) { meal ->
+                    items(MealType.entries, key = { it.name }, contentType = { "meal_chip" }) { meal ->
                         NutraChip(
                             text = meal.title,
                             selected = meal == state.selectedMealType,
@@ -332,13 +356,18 @@ fun NutraIntelligenceScreen(
 @Composable
 private fun RecommendationsTabContent(
     state: IntelligenceUiState,
-    viewModel: IntelligenceViewModel,
+    hasManualEdits: (MealRecommendation) -> Boolean,
+    onAdjustPortion: (String, RecommendedFoodPortion, Float) -> Unit,
+    onResetPortions: (String) -> Unit,
+    onDislikeFood: (RecommendedFoodPortion) -> Unit,
+    onLogRecommendation: (MealRecommendation) -> Unit,
+    onRefreshAlternatives: () -> Unit,
     listState: LazyListState,
     topPadding: Dp,
-    onLoggedMeal: (MealType, String) -> Unit,
 ) {
     val colors = NutraTheme.colors
     val report = state.report
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     if (report == null) {
         Box(
@@ -363,18 +392,18 @@ private fun RecommendationsTabContent(
             start = NutraTheme.spacing.screen,
             end = NutraTheme.spacing.screen,
             top = topPadding,
-            bottom = 36.dp,
+            bottom = navBarBottom + 36.dp,
         ),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(NutraTheme.spacing.lg),
     ) {
         // Budget summary + contextual guidance notes (cold start / micronutrient signal)
-        item(key = "budget_overview") {
+        item(key = "budget_overview", contentType = "budget_overview") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(NutraTheme.shapes.md)
+                    .clip(NutraTheme.shapes.lg)
                     .background(colors.surface)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                    .padding(horizontal = NutraTheme.spacing.card, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
@@ -400,7 +429,7 @@ private fun RecommendationsTabContent(
         }
 
         if (report.recommendations.isEmpty()) {
-            item(key = "empty_recs") {
+            item(key = "empty_recs", contentType = "empty") {
                 NutraEmptyState(
                     icon = NutraIcons.Restaurant,
                     title = "Uygun öneri oluşturulamadı",
@@ -408,32 +437,30 @@ private fun RecommendationsTabContent(
                 )
             }
         } else {
-            items(report.recommendations, key = { it.id }) { effective ->
+            items(report.recommendations, key = { it.id }, contentType = { "recommendation_card" }) { effective ->
                 RecommendationDetailCard(
                     recommendation = effective,
-                    hasManualEdits = viewModel.hasManualEdits(effective),
+                    hasManualEdits = hasManualEdits(effective),
                     onAdjustPortion = { portion, delta ->
-                        viewModel.adjustRecommendationItemGrams(effective.id, portion, delta)
+                        onAdjustPortion(effective.id, portion, delta)
                     },
-                    onResetPortions = { viewModel.resetRecommendationPortions(effective.id) },
-                    onDislikeFood = viewModel::dislikeFood,
-                    onAcceptAndLog = {
-                        viewModel.logRecommendation(effective, onLogged = onLoggedMeal)
-                    },
+                    onResetPortions = { onResetPortions(effective.id) },
+                    onDislikeFood = onDislikeFood,
+                    onAcceptAndLog = { onLogRecommendation(effective) },
+                    modifier = Modifier.animateItem(),
                 )
             }
         }
 
-        item(key = "refresh_footer") {
+        item(key = "refresh_footer", contentType = "refresh_footer") {
             NutraButton(
                 text = "Farklı öğün alternatifleri üret",
-                onClick = viewModel::refreshAlternatives,
+                onClick = onRefreshAlternatives,
                 style = NutraButtonStyle.Secondary,
                 size = NutraButtonSize.Medium,
                 leadingIcon = Icons.Rounded.Refresh,
                 modifier = Modifier.fillMaxWidth(),
             )
-            Spacer(Modifier.navigationBarsPadding())
         }
     }
 }
@@ -447,17 +474,22 @@ private fun RecommendationDetailCard(
     onResetPortions: () -> Unit,
     onDislikeFood: (RecommendedFoodPortion) -> Unit,
     onAcceptAndLog: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = NutraTheme.colors
+    val reducedMotion = NutraTheme.reducedMotion
     var isEditingPortions by remember(recommendation.id) { mutableStateOf(false) }
     var isDetailsExpanded by remember(recommendation.id) { mutableStateOf(false) }
     val chevronRotation by animateFloatAsState(
         targetValue = if (isDetailsExpanded) 180f else 0f,
-        animationSpec = tween(180),
+        animationSpec = if (reducedMotion) snap() else tween(180),
         label = "detailsChevronRotation",
     )
 
-    NutraCard(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    NutraCard(
+        modifier = modifier.then(if (reducedMotion) Modifier else Modifier.animateContentSize()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         // 1. Clean header: recommendation title + style label on left, Calories + Protein badge on right
         Row(
             modifier = Modifier.fillMaxWidth(),

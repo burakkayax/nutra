@@ -118,7 +118,7 @@ class IntelligenceViewModel @Inject constructor(
             .distinctUntilChanged()
         combine(
             summaryWithoutWaterFlow,
-            nutritionRepository.observeMealLogsInRange(date.minusDays(60).toString(), dateIso),
+            nutritionRepository.observeMealLogsInRange(date.minusDays(90).toString(), dateIso),
         ) { summary, logs ->
             DateScopedData(
                 selectedDate = date,
@@ -185,43 +185,39 @@ class IntelligenceViewModel @Inject constructor(
             variationSeed = variationSeed,
             maxResults = 4,
         )
-        val dashboardCard = if (report.eatingProfile.maturity == HabitMaturity.NONE) {
+        val pages = MealType.entries.mapNotNull { candidateMeal ->
+            val mealReport = if (candidateMeal == mealType) {
+                report
+            } else {
+                recommendationEngine.generateRecommendations(
+                    profile = profile,
+                    dailySummary = dateData.summary,
+                    mealType = candidateMeal,
+                    catalogFoods = catalog,
+                    historicalLogs = dateData.logs,
+                    feedbackRecords = feedback,
+                    today = dateData.selectedDate,
+                    variationSeed = variationSeed,
+                    maxResults = 1,
+                    precomputedEatingProfile = report.eatingProfile,
+                )
+            }
+            val topRec = mealReport.recommendations.firstOrNull() ?: return@mapNotNull null
+            DashboardMealRecommendationPage(
+                mealType = candidateMeal,
+                targetCalories = mealReport.budget.targetCalories,
+                targetProteinGrams = mealReport.budget.targetProteinGrams,
+                topRecommendation = topRec,
+            )
+        }
+        val dashboardCard = if (pages.isEmpty()) {
             null
         } else {
-            val pages = MealType.entries.mapNotNull { candidateMeal ->
-                val mealReport = if (candidateMeal == mealType) {
-                    report
-                } else {
-                    recommendationEngine.generateRecommendations(
-                        profile = profile,
-                        dailySummary = dateData.summary,
-                        mealType = candidateMeal,
-                        catalogFoods = catalog,
-                        historicalLogs = dateData.logs,
-                        feedbackRecords = feedback,
-                        today = dateData.selectedDate,
-                        variationSeed = variationSeed,
-                        maxResults = 1,
-                        precomputedEatingProfile = report.eatingProfile,
-                    )
-                }
-                val topRec = mealReport.recommendations.firstOrNull() ?: return@mapNotNull null
-                DashboardMealRecommendationPage(
-                    mealType = candidateMeal,
-                    targetCalories = mealReport.budget.targetCalories,
-                    targetProteinGrams = mealReport.budget.targetProteinGrams,
-                    topRecommendation = topRec,
-                )
-            }
-            if (pages.isEmpty()) {
-                null
-            } else {
-                DashboardIntelligenceCardState(
-                    defaultMealType = defaultMealType,
-                    maturity = report.eatingProfile.maturity,
-                    mealPages = pages,
-                )
-            }
+            DashboardIntelligenceCardState(
+                defaultMealType = defaultMealType,
+                maturity = report.eatingProfile.maturity,
+                mealPages = pages,
+            )
         }
         SharedReportSnapshot(
             dateIso = dateData.selectedDate.toString(),

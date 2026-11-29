@@ -79,12 +79,19 @@ internal fun readBoundedUtf8Stream(
     return if (text.isBlank()) BoundedReadResult.EmptyOrFailed else BoundedReadResult.Success(text)
 }
 
+enum class ProfileFeedbackScope {
+    PROFILE_ROOT,
+    DAILY_GOALS,
+    DIETARY_PREFERENCES,
+}
+
 @Immutable
 data class ProfileFeedback(
     val message: String,
     val tone: NutraSnackbarTone = NutraSnackbarTone.Success,
     val eventId: Long = 0L,
     val canUndoGoals: Boolean = false,
+    val scope: ProfileFeedbackScope = ProfileFeedbackScope.PROFILE_ROOT,
 )
 
 @Immutable
@@ -227,12 +234,14 @@ class ProfileViewModel @Inject constructor(
         message: String,
         tone: NutraSnackbarTone = NutraSnackbarTone.Success,
         canUndoGoals: Boolean = false,
+        scope: ProfileFeedbackScope = ProfileFeedbackScope.PROFILE_ROOT,
     ) {
         feedbackFlow.value = ProfileFeedback(
             message = message,
             tone = tone,
             eventId = feedbackSeq.incrementAndGet(),
             canUndoGoals = canUndoGoals,
+            scope = scope,
         )
     }
 
@@ -248,6 +257,27 @@ class ProfileViewModel @Inject constructor(
             waterMl = goals.waterMl.coerceIn(profileGoalBounds.minWaterMl, profileGoalBounds.maxWaterMl),
         )
         pendingGoalsFlow.value = safeGoals
+        if (source == GoalChangeSource.ADAPTIVE_APPROVED) {
+            // Adaptive approval must never be clobbered by a coalesced MANUAL edit and must update lastAdaptiveReviewDateIso.
+            pendingDailyGoalsTarget.set(null)
+            launchGoalEdit {
+                calorieScalingBaseline = null
+                lastCalorieScaledGoals = null
+                val previousSnapshot = preferencesDataStore.getSnapshot()
+                latestOptimisticGoals = safeGoals
+                nutritionRepository.approveAdaptiveCalorieProposal(
+                    proposedGoals = safeGoals,
+                    profile = previousSnapshot,
+                    todayIso = LocalDate.now().toString(),
+                )
+                emitFeedback(
+                    message = "Adaptif kalori önerisi uygulandı",
+                    tone = NutraSnackbarTone.Success,
+                    scope = ProfileFeedbackScope.DAILY_GOALS,
+                )
+            }
+            return
+        }
         pendingDailyGoalsTarget.set(safeGoals to source)
         launchGoalEdit {
             calorieScalingBaseline = null
@@ -421,6 +451,7 @@ class ProfileViewModel @Inject constructor(
                 message = msg,
                 tone = NutraSnackbarTone.Success,
                 canUndoGoals = true,
+                scope = ProfileFeedbackScope.DAILY_GOALS,
             )
         }
     }
@@ -466,7 +497,9 @@ class ProfileViewModel @Inject constructor(
             activityLevel = activityLevel,
             goalType = effectiveGoalType,
         )
-        val updatedGoals = if (recalculateGoals) {
+        val optimisticEnteredAdolescent = isAdolescent && !uiState.value.profile.isAdolescentObservationMode
+        val optimisticRecalculate = recalculateGoals || optimisticEnteredAdolescent
+        val optimisticUpdatedGoals = if (optimisticRecalculate) {
             calculatorUseCase.calculateGoals(
                 sex = sex,
                 age = safeAge,
@@ -480,18 +513,34 @@ class ProfileViewModel @Inject constructor(
         }
         pendingBodyEditCount.incrementAndGet()
         pendingBodyProfileFlow.value = optimisticBody
-        if (updatedGoals != null) {
-            pendingGoalsFlow.value = updatedGoals
+        if (optimisticUpdatedGoals != null) {
+            pendingGoalsFlow.value = optimisticUpdatedGoals
         }
         launchGoalEdit {
             try {
-                if (recalculateGoals) {
+                val previousSnapshot = preferencesDataStore.getSnapshot()
+                // Clinical safety guardrail: entering <18 adolescent observation mode MUST replace any adult calorie deficit/surplus
+                val effectiveRecalculate = recalculateGoals || (isAdolescent && !previousSnapshot.isAdolescentObservationMode)
+                val updatedGoals = if (effectiveRecalculate) {
+                    calculatorUseCase.calculateGoals(
+                        sex = sex,
+                        age = safeAge,
+                        heightCm = optimisticBody.heightCm,
+                        weightKg = safeCurrentWeight,
+                        activityLevel = activityLevel,
+                        goalType = effectiveGoalType,
+                    )
+                } else {
+                    null
+                }
+                if (effectiveRecalculate) {
                     calorieScalingBaseline = null
                     lastCalorieScaledGoals = null
                 }
-                val previousWeight = preferencesDataStore.getSnapshot().currentWeightKg
+                val previousWeight = previousSnapshot.currentWeightKg
                 if (updatedGoals != null) {
                     latestOptimisticGoals = updatedGoals
+                    pendingGoalsFlow.value = updatedGoals
                 }
                 preferencesDataStore.updateBodyMetricsAndGoal(
                     sex = sex,
@@ -552,7 +601,10 @@ class ProfileViewModel @Inject constructor(
                 foodName = record.foodName,
                 disliked = false,
             )
-            emitFeedback("${record.foodName.ifBlank { "Besin" }} önerilere yeniden açıldı")
+            emitFeedback(
+                message = "${record.foodName.ifBlank { "Besin" }} önerilere yeniden açıldı",
+                scope = ProfileFeedbackScope.DIETARY_PREFERENCES,
+            )
         }
     }
 
@@ -691,7 +743,9 @@ class ProfileViewModel @Inject constructor(
         }
     }
 
-    fun clearFeedback() {
-        feedbackFlow.value = null
+    fun clearFeedback(eventId: Long? = null) {
+        if (eventId == null || feedbackFlow.value?.eventId == eventId) {
+            feedbackFlow.value = null
+        }
     }
 }

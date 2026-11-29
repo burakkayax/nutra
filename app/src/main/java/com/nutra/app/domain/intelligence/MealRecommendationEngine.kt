@@ -319,12 +319,15 @@ open class MealRecommendationEngine @Inject constructor(
             highSodiumActive = highSodiumActive,
         )
 
-        val calAfter = recommendation.goalImpact.caloriesBefore + cal
-        val pAfter = round1(recommendation.goalImpact.proteinBefore + p)
-        val cAfter = round1(recommendation.goalImpact.carbsBefore + c)
-        val fAfter = round1(recommendation.goalImpact.fatBefore + f)
-        val calPct = ((calAfter.toFloat() / recommendation.goalImpact.calorieGoal.coerceAtLeast(1)) * 100f).roundToInt()
-        val pPct = ((pAfter / recommendation.goalImpact.proteinGoal.coerceAtLeast(1)) * 100f).roundToInt()
+        val calAfter = (recommendation.goalImpact.caloriesBefore.coerceAtLeast(0) + cal.coerceAtLeast(0))
+        val pBefore = finiteNonNeg(recommendation.goalImpact.proteinBefore)
+        val cBefore = finiteNonNeg(recommendation.goalImpact.carbsBefore)
+        val fBefore = finiteNonNeg(recommendation.goalImpact.fatBefore)
+        val pAfter = round1(pBefore + p)
+        val cAfter = round1(cBefore + c)
+        val fAfter = round1(fBefore + f)
+        val calPct = ((calAfter.toFloat() / recommendation.goalImpact.calorieGoal.coerceAtLeast(1)) * 100f).let { if (it.isFinite()) it.roundToInt() else 0 }
+        val pPct = ((pAfter / recommendation.goalImpact.proteinGoal.coerceAtLeast(1)) * 100f).let { if (it.isFinite()) it.roundToInt() else 0 }
         val impact = recommendation.goalImpact.copy(
             caloriesAfter = calAfter,
             proteinAfter = pAfter,
@@ -392,10 +395,13 @@ open class MealRecommendationEngine @Inject constructor(
         val goalC = dailySummary.goals.carbsGrams.coerceAtLeast(20).toFloat()
         val goalF = dailySummary.goals.fatGrams.coerceAtLeast(20).toFloat()
 
-        val remCal = goalCal - dailySummary.consumedCalories
-        val remP = (goalP - dailySummary.consumedProtein).coerceAtLeast(0f)
-        val remC = (goalC - dailySummary.consumedCarbs).coerceAtLeast(0f)
-        val remF = (goalF - dailySummary.consumedFat).coerceAtLeast(0f)
+        val consumedP = finiteNonNeg(dailySummary.consumedProtein)
+        val consumedC = finiteNonNeg(dailySummary.consumedCarbs)
+        val consumedF = finiteNonNeg(dailySummary.consumedFat)
+        val remCal = goalCal - dailySummary.consumedCalories.coerceAtLeast(0)
+        val remP = (goalP - consumedP).coerceAtLeast(0f)
+        val remC = (goalC - consumedC).coerceAtLeast(0f)
+        val remF = (goalF - consumedF).coerceAtLeast(0f)
 
         // Already over or very close to daily target -> honest light option budget
         if (remCal < 140) {
@@ -453,15 +459,21 @@ open class MealRecommendationEngine @Inject constructor(
         val shareOfThisMeal = if (expectedRemainingMeals.size <= 1) {
             1.0f
         } else {
+            val defaultThisWeight = if (mealType == MealType.SNACK) 0.12f else 0.30f
             val thisWeight = eatingProfile.mealCalorieShares[mealType]
-                ?: if (mealType == MealType.SNACK) 0.12f else 0.30f
+                ?.takeIf { it.isFinite() && it > 0f }
+                ?: defaultThisWeight
             val remWeightSum = expectedRemainingMeals
-                .sumOf { (eatingProfile.mealCalorieShares[it] ?: 0.25f).toDouble() }
+                .sumOf {
+                    val w = eatingProfile.mealCalorieShares[it]?.takeIf { v -> v.isFinite() && v > 0f } ?: 0.25f
+                    w.toDouble()
+                }
                 .toFloat()
                 .coerceAtLeast(thisWeight)
             val minShare = if (mealType == MealType.SNACK) 0.10f else 0.20f
             val maxShare = if (mealType == MealType.SNACK) 0.28f else 0.80f
-            (thisWeight / remWeightSum).coerceIn(minShare, maxShare)
+            val ratio = thisWeight / remWeightSum
+            (if (ratio.isFinite()) ratio else defaultThisWeight).coerceIn(minShare, maxShare)
         }
 
         val maxSingleMealCap = when (mealType) {
@@ -542,7 +554,19 @@ open class MealRecommendationEngine @Inject constructor(
         val mealAffinityMap = eatingProfile.mealFoodAffinity[mealType].orEmpty()
         val result = HashMap<MealRole, List<ClassifiedFood>>(grouped.size)
         for ((role, list) in grouped) {
-            val ranked = list.sortedByDescending { cf ->
+            // For breakfast VEG_SALAD_SIDE, exclude cooked stews ("Taze Fasulye Yemeği" etc.) and heavy lunch mezes;
+            // keep crisp fresh salad/breakfast vegetables so cooked dishes never appear alongside eggs & cheese.
+            val effectiveList = if (mealType == MealType.BREAKFAST && role == MealRole.VEG_SALAD_SIDE) {
+                list.filter { it.subRole == CulinarySubRole.FRESH_SALAD_VEG }
+                    .ifEmpty {
+                        allAllowed.filter {
+                            it.role == MealRole.VEG_SALAD_SIDE && it.subRole == CulinarySubRole.FRESH_SALAD_VEG
+                        }
+                    }
+            } else {
+                list
+            }
+            val ranked = effectiveList.sortedByDescending { cf ->
                 scoreIndividualFood(
                     cf = cf,
                     mealType = mealType,
@@ -685,33 +709,19 @@ open class MealRecommendationEngine @Inject constructor(
 
         when (mealType) {
             MealType.BREAKFAST -> {
-                val cheeses = dairies.filter {
-                    val n = it.food.normalizedName
-                    n.contains("peynir") || n.contains("kasar") || n.contains("ezine") || n.contains("lor")
-                }.ifEmpty { dairies }
-                val yogurtsOrMilk = dairies.filter {
-                    val n = it.food.normalizedName
-                    n.contains("yogurt") || n.contains("sut") || n.contains("kefir")
-                }.ifEmpty { dairies }
-                val breads = carbs.filter {
-                    val n = it.food.normalizedName
-                    n.contains("ekmek") || n.contains("simit") || n.contains("lavas")
-                }.ifEmpty { carbs }
-                val oats = carbs.filter {
-                    val n = it.food.normalizedName
-                    n.contains("yulaf") || n.contains("musli") || n.contains("granola")
-                }.ifEmpty { carbs }
-                val eggMains = proteins.filter {
-                    val n = it.food.normalizedName
-                    n.contains("yumurta") || n.contains("omlet") || n.contains("menemen")
-                }.ifEmpty { proteins }
+                val cheeses = dairies.filter { it.subRole == CulinarySubRole.CHEESE }.ifEmpty { dairies }
+                val yogurtsOrMilk = dairies.filter { it.subRole == CulinarySubRole.YOGURT_MILK }.ifEmpty { dairies }
+                val breads = carbs.filter { it.subRole == CulinarySubRole.BREAD }.ifEmpty { carbs }
+                val oats = carbs.filter { it.subRole == CulinarySubRole.OAT_CEREAL }.ifEmpty { carbs }
+                val eggMains = proteins.filter { it.subRole == CulinarySubRole.EGG_MAIN }.ifEmpty { proteins }
+                val breakfastVegSides = vegSides.filter { it.subRole == CulinarySubRole.FRESH_SALAD_VEG }
 
-                // Archetype 1: Classic Turkish Breakfast (Egg/Menemen + Cheese + Bread + optional Veg/Olive)
+                // Archetype 1: Classic Turkish Breakfast (Egg/Menemen + Cheese + Bread + optional Fresh Veg/Olive)
                 for (i in 0 until min(4, eggMains.size)) {
                     val main = eggMains[i]
                     val cheese = pickRotated(cheeses, i)
                     val bread = pickRotated(breads, i)
-                    val side = pickRotated(vegSides.ifEmpty { nuts }, i)
+                    val side = pickRotated(breakfastVegSides.ifEmpty { nuts }, i)
                     val items = listOfNotNull(main, cheese, bread, if (budget.targetCalories >= 480) side else null)
                     if (items.size >= 2) {
                         candidates.add(RawMealCandidate(items, RecommendationStyleTag.BALANCED_TURKISH, false))
@@ -734,10 +744,10 @@ open class MealRecommendationEngine @Inject constructor(
                         )
                     }
                 }
-                // Archetype 3: Savory Light / Vegan-friendly Breakfast (Bread/Oat + Veg + Nut/Avocado)
+                // Archetype 3: Savory Light / Vegan-friendly Breakfast (Bread/Oat + Fresh Veg + Nut/Avocado)
                 for (i in 0 until min(2, breads.size)) {
                     val bread = breads[i]
-                    val veg = pickRotated(vegSides, i)
+                    val veg = pickRotated(breakfastVegSides, i)
                     val fat = pickRotated(nuts, i)
                     val items = listOfNotNull(bread, veg, fat)
                     if (items.size >= 2) {
@@ -748,13 +758,9 @@ open class MealRecommendationEngine @Inject constructor(
 
             MealType.LUNCH, MealType.DINNER -> {
                 val savoryDairies = dairies.filter {
-                    val n = it.food.normalizedName
-                    n.contains("yogurt") || n.contains("ayran") || n.contains("cacik") || n.contains("kefir")
+                    it.subRole == CulinarySubRole.SAVORY_DAIRY || it.subRole == CulinarySubRole.YOGURT_MILK
                 }.ifEmpty { dairies }
-                val savoryCarbs = carbs.filter {
-                    val n = it.food.normalizedName
-                    !n.contains("yulaf") && !n.contains("musli") && !n.contains("granola")
-                }.ifEmpty { carbs }
+                val savoryCarbs = carbs.filter { it.subRole != CulinarySubRole.OAT_CEREAL }.ifEmpty { carbs }
                 val fiberCarbs = savoryCarbs.sortedByDescending { it.food.fiberPer100g ?: -1f }
                 val legumeOrFiberMains = (composites + soups).filter {
                     (it.food.fiberPer100g ?: 0f) >= 1.5f || AllergenTag.LEGUMES in it.allergens
@@ -841,8 +847,7 @@ open class MealRecommendationEngine @Inject constructor(
 
             MealType.SNACK -> {
                 val snackDairies = dairies.filter {
-                    val n = it.food.normalizedName
-                    n.contains("yogurt") || n.contains("kefir") || n.contains("sut") || n.contains("lor")
+                    it.subRole == CulinarySubRole.YOGURT_MILK || it.subRole == CulinarySubRole.CHEESE
                 }.ifEmpty { dairies }
 
                 // Archetype 1: Fruit + Nuts
@@ -1148,17 +1153,17 @@ open class MealRecommendationEngine @Inject constructor(
         dailySummary: DailyNutritionSummary,
         opt: CustomPortionOptimizationResult,
     ): DailyGoalImpactPreview {
-        val calBefore = dailySummary.consumedCalories
-        val calAfter = calBefore + opt.totalCalories
-        val pBefore = dailySummary.consumedProtein
-        val pAfter = round1(pBefore + opt.totalProtein)
-        val cBefore = dailySummary.consumedCarbs
-        val cAfter = round1(cBefore + opt.totalCarbs)
-        val fBefore = dailySummary.consumedFat
-        val fAfter = round1(fBefore + opt.totalFat)
+        val calBefore = dailySummary.consumedCalories.coerceAtLeast(0)
+        val calAfter = calBefore + opt.totalCalories.coerceAtLeast(0)
+        val pBefore = finiteNonNeg(dailySummary.consumedProtein)
+        val pAfter = round1(pBefore + finiteNonNeg(opt.totalProtein))
+        val cBefore = finiteNonNeg(dailySummary.consumedCarbs)
+        val cAfter = round1(cBefore + finiteNonNeg(opt.totalCarbs))
+        val fBefore = finiteNonNeg(dailySummary.consumedFat)
+        val fAfter = round1(fBefore + finiteNonNeg(opt.totalFat))
 
-        val calPct = ((calAfter.toFloat() / dailySummary.goals.calories.coerceAtLeast(1)) * 100f).roundToInt()
-        val pPct = ((pAfter / dailySummary.goals.proteinGrams.coerceAtLeast(1)) * 100f).roundToInt()
+        val calPct = ((calAfter.toFloat() / dailySummary.goals.calories.coerceAtLeast(1)) * 100f).let { if (it.isFinite()) it.roundToInt() else 0 }
+        val pPct = ((pAfter / dailySummary.goals.proteinGrams.coerceAtLeast(1)) * 100f).let { if (it.isFinite()) it.roundToInt() else 0 }
         val summary = "Eklendiğinde günlük kalori %$calPct, protein hedefin %$pPct düzeyine ulaşır."
 
         return DailyGoalImpactPreview(
@@ -1364,5 +1369,7 @@ open class MealRecommendationEngine @Inject constructor(
         return if (cleaned.length <= 24) cleaned else cleaned.take(22).trimEnd() + "…"
     }
 
-    private fun round1(v: Float): Float = (v * 10f).roundToInt() / 10f
+    private fun finiteNonNeg(v: Float): Float = if (v.isFinite() && v > 0f) v else 0f
+
+    private fun round1(v: Float): Float = if (v.isFinite()) (v * 10f).roundToInt() / 10f else 0f
 }

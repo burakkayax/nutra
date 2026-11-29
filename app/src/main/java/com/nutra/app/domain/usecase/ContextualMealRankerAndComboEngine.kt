@@ -11,6 +11,8 @@ import com.nutra.app.domain.model.MealLogItem
 import com.nutra.app.domain.model.MealType
 import com.nutra.app.domain.model.SmartComboSuggestion
 import javax.inject.Inject
+import kotlin.math.exp
+import kotlin.math.ln
 
 private data class ScoredFood(
     val food: FoodItem,
@@ -103,8 +105,8 @@ class ContextualMealRankerAndComboEngine @Inject constructor(
         val mealSpecificCounts = stats.mealSpecificCounts
         val mealSpecificLatestTime = stats.mealSpecificLatestTime
         val globalCounts = stats.globalCounts
-        val maxTimestampDouble = stats.maxTimestamp.toDouble()
-        val hasMaxTimestamp = stats.maxTimestamp > 0L
+        val maxTimestamp = stats.maxTimestamp
+        val hasMaxTimestamp = maxTimestamp > 0L
 
         val scored = ArrayList<ScoredFood>(if (queryTokens.isEmpty()) allFoods.size else (allFoods.size / 4).coerceAtLeast(16))
         for (i in allFoods.indices) {
@@ -125,7 +127,8 @@ class ContextualMealRankerAndComboEngine @Inject constructor(
             val globalFreq = globalCounts[food.id] ?: 0
             val latestTs = mealSpecificLatestTime[food.id] ?: 0L
             val recencyRatio = if (latestTs > 0L && hasMaxTimestamp) {
-                latestTs.toDouble() / maxTimestampDouble
+                val ageDays = (maxTimestamp - latestTs).coerceAtLeast(0L) / 86_400_000.0
+                exp(-LN_2 * ageDays / RECENCY_HALF_LIFE_DAYS)
             } else {
                 0.0
             }
@@ -292,7 +295,7 @@ class ContextualMealRankerAndComboEngine @Inject constructor(
                 }
                 if (missingItems.size >= 2) {
                     val count = group.count
-                    val title = missingItems.take(3).joinToString(" + ") { it.foodName }
+                    val title = missingItems.take(3).joinToString(" + ") { shortComboFoodName(it.foodName) }
                     val mealTitle = if (mealType == MealType.SNACK) "Ara öğünde" else "${mealType.title} öğününde"
                     val subtitle = if (count >= 2) {
                         "$mealTitle $count kez birlikte tükettin"
@@ -390,7 +393,21 @@ class ContextualMealRankerAndComboEngine @Inject constructor(
         return suggestions.take(2)
     }
 
+    private fun shortComboFoodName(name: String): String {
+        val cleaned = name
+            .replace(" (Derisiz, Izgara)", "")
+            .replace(" (Derisiz, Haşlama)", "")
+            .replace(" (Haşlama, Derisiz)", "")
+            .replace(" (Pişmiş)", "")
+            .replace(" (Orta)", "")
+            .substringBefore(",")
+            .trim()
+        return if (cleaned.length <= 22) cleaned else cleaned.take(20).trimEnd() + "…"
+    }
+
     private companion object {
+        val LN_2 = ln(2.0)
+        const val RECENCY_HALF_LIFE_DAYS = 14.0
         val BLUEPRINTS_BY_MEAL: Map<MealType, List<Triple<String, String, List<String>>>> = mapOf(
             MealType.BREAKFAST to listOf(
                 Triple(

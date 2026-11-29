@@ -14,6 +14,8 @@ import androidx.compose.ui.graphics.Color
  *  - Macro colors are harmonised and only used for data (rings, bars, dots).
  *  - No borders on cards: hierarchy comes from surface contrast + spacing.
  */
+const val NutraDisabledAlpha = 0.38f
+
 @Immutable
 data class NutraColors(
     val isDark: Boolean,
@@ -54,6 +56,7 @@ data class NutraColors(
     // Status
     val warning: Color,
     val warningText: Color,
+    val warningSoft: Color,
     val danger: Color,
     val dangerText: Color,
     val dangerSoft: Color,
@@ -93,6 +96,7 @@ val LightNutraColors = NutraColors(
 
     warning = Color(0xFFCC6614),
     warningText = Color(0xFF9A4600),
+    warningSoft = Color(0xFFFCF0E4),
     danger = Color(0xFFD9383E),
     dangerText = Color(0xFFC62832),
     dangerSoft = Color(0xFFFCE9EA),
@@ -132,6 +136,7 @@ val DarkNutraColors = NutraColors(
 
     warning = Color(0xFFFF8838),
     warningText = Color(0xFFFFA85C),
+    warningSoft = Color(0xFF362210),
     danger = Color(0xFFFF6369),
     dangerText = Color(0xFFFF7A80),
     dangerSoft = Color(0xFF3B1819),

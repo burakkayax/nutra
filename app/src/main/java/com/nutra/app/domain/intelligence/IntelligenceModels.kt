@@ -26,6 +26,19 @@ enum class EdibilityStatus {
     COOKING_INGREDIENT_ONLY,
 }
 
+enum class CulinarySubRole {
+    GENERAL,
+    FRESH_SALAD_VEG,
+    COOKED_VEG_DISH,
+    MEZE_DIP,
+    CHEESE,
+    YOGURT_MILK,
+    SAVORY_DAIRY,
+    BREAD,
+    OAT_CEREAL,
+    EGG_MAIN,
+}
+
 @Immutable
 data class PortionConstraint(
     val minGrams: Float,
@@ -49,6 +62,7 @@ data class ClassifiedFood(
     val isWholeFood: Boolean,
     val portionConstraint: PortionConstraint,
     val effectiveSodiumMgPer100g: Float?,
+    val subRole: CulinarySubRole = CulinarySubRole.GENERAL,
 )
 
 enum class HabitMaturity(val title: String) {
@@ -181,10 +195,17 @@ data class DailyGoalImpactPreview(
     val impactSummary: String,
 ) {
     val caloriePercentAfter: Int
-        get() = ((caloriesAfter.toFloat() / calorieGoal.coerceAtLeast(1)) * 100f).roundToInt().coerceAtLeast(0)
+        get() {
+            val pct = (caloriesAfter.coerceAtLeast(0).toFloat() / calorieGoal.coerceAtLeast(1)) * 100f
+            return if (pct.isFinite()) pct.roundToInt().coerceAtLeast(0) else 0
+        }
 
     val proteinPercentAfter: Int
-        get() = ((proteinAfter / proteinGoal.coerceAtLeast(1)) * 100f).roundToInt().coerceAtLeast(0)
+        get() {
+            val safeProtein = if (proteinAfter.isFinite()) proteinAfter.coerceAtLeast(0f) else 0f
+            val pct = (safeProtein / proteinGoal.coerceAtLeast(1)) * 100f
+            return if (pct.isFinite()) pct.roundToInt().coerceAtLeast(0) else 0
+        }
 }
 
 enum class RecommendationStyleTag(val label: String) {

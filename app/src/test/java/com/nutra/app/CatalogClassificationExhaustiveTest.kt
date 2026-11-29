@@ -69,8 +69,9 @@ class CatalogClassificationExhaustiveTest {
             if (cf.edibility == EdibilityStatus.READY_TO_EAT) readyCount++ else cookingOnlyCount++
         }
 
-        assertTrue("Expected at least 480 ready-to-eat foods, got $readyCount", readyCount >= 480)
-        assertTrue("Expected at least 35 cooking-only / raw / excluded foods, got $cookingOnlyCount", cookingOnlyCount >= 35)
+        // 8 frozen uncooked HOME_COOKED items (pizza, fries, manti, nuggets, borek) are classified as COOKING_INGREDIENT_ONLY
+        assertTrue("Expected at least 470 ready-to-eat foods, got $readyCount", readyCount >= 470)
+        assertTrue("Expected at least 40 cooking-only / raw / frozen / excluded foods, got $cookingOnlyCount", cookingOnlyCount >= 40)
     }
 
     @Test

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -24,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -135,7 +137,7 @@ fun WeightHistoryScreen(
             verticalArrangement = Arrangement.Top,
         ) {
             if (entries.isEmpty()) {
-                item(key = "empty_weight_history") {
+                item(key = "empty_weight_history", contentType = "empty_state") {
                     NutraCard {
                         NutraEmptyState(
                             icon = NutraIcons.MonitorWeight,
@@ -181,6 +183,7 @@ fun WeightHistoryScreen(
 
                     Column(
                         modifier = Modifier
+                            .animateItem()
                             .fillMaxWidth()
                             .clip(rowShape)
                             .background(colors.surface),
@@ -265,23 +268,24 @@ fun WeightHistoryScreen(
                                     }
                                 }
 
-                                Text(
-                                    text = "${NutraFormatters.formatKg(entry.weightKg)} kg",
-                                    style = NutraTheme.typography.numberMedium,
-                                    color = colors.textPrimary,
-                                    maxLines = 1,
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = "${NutraFormatters.formatKg(entry.weightKg)} kg",
+                                        style = NutraTheme.typography.numberMedium,
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = null,
+                                        tint = colors.textTertiary,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
                             }
-
-                            NutraIconButton(
-                                icon = Icons.Rounded.Edit,
-                                contentDescription = "$dateText tartısını düzenle",
-                                onClick = { editingEntry = entry },
-                                size = 40.dp,
-                                iconSize = 17.dp,
-                                containerColor = colors.surfaceMuted,
-                                contentColor = colors.textSecondary,
-                            )
 
                             NutraIconButton(
                                 icon = NutraIcons.DeleteOutline,
@@ -301,7 +305,7 @@ fun WeightHistoryScreen(
                 }
             }
 
-            item(key = "weight_history_bottom_spacer") {
+            item(key = "weight_history_bottom_spacer", contentType = "bottom_spacer") {
                 Spacer(Modifier.navigationBarsPadding())
             }
         }

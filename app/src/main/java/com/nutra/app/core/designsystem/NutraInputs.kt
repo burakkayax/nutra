@@ -20,6 +20,7 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
@@ -67,6 +68,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
@@ -295,6 +297,7 @@ fun NutraSelectableCard(
     icon: ImageVector? = null,
     iconTint: Color = NutraTheme.colors.textPrimary,
     iconContainer: Color = NutraTheme.colors.surfaceMuted,
+    enabled: Boolean = true,
 ) {
     val haptic = LocalHapticFeedback.current
     val borderColorState = animateColorAsState(
@@ -305,10 +308,11 @@ fun NutraSelectableCard(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .graphicsLayer { alpha = if (enabled) 1f else NutraDisabledAlpha }
             .clip(NutraTheme.shapes.lg)
             .background(NutraTheme.colors.surface)
             .nutraRoundedStroke(color = { borderColorState.value }, cornerRadius = 24.dp, strokeWidth = 1.5.dp)
-            .selectable(selected = selected, role = Role.RadioButton) {
+            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }
@@ -390,7 +394,7 @@ fun NutraStepperButton(
             .minimumInteractiveComponentSize()
             .size(size)
             .graphicsLayer {
-                alpha = if (enabled) 1f else 0.35f
+                alpha = if (enabled) 1f else NutraDisabledAlpha
                 val s = pressScaleState.value
                 scaleX = s
                 scaleY = s
@@ -484,7 +488,7 @@ fun NutraStepperButton(
     }
 }
 
-/** Label on the left, − [pillbox value] + on the right. */
+/** Label on the left, − [pillbox value] + on the right; switches cleanly to two rows on narrow screens so long labels never wrap mid-word. */
 @Composable
 fun NutraMetricStepperRow(
     label: String,
@@ -497,31 +501,48 @@ fun NutraMetricStepperRow(
     onValueClick: (() -> Unit)? = null,
     valueContainerColor: Color = NutraTheme.colors.surfaceMuted,
     valueMinWidth: Dp = 68.dp,
+    enabled: Boolean = true,
 ) {
     val haptic = LocalHapticFeedback.current
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val effectivePillHeight = 44.dp
+
+    @Composable
+    fun LabelSection(sectionModifier: Modifier) {
         Row(
-            modifier = Modifier.weight(1f).padding(end = 8.dp),
+            modifier = sectionModifier,
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (accentColor != null) NutraDot(accentColor)
             Column {
-                Text(label, style = NutraTheme.typography.titleSmall, color = NutraTheme.colors.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                    text = label,
+                    style = NutraTheme.typography.titleSmall,
+                    color = NutraTheme.colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 if (supportingText != null) {
-                    Text(supportingText, style = NutraTheme.typography.caption, color = NutraTheme.colors.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        text = supportingText,
+                        style = NutraTheme.typography.caption,
+                        color = NutraTheme.colors.textTertiary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
-        NutraStepperButton(NutraIcons.Remove, "$label azalt", onDecrement, size = NutraButtonSize.Small.height)
+    }
+
+    @Composable
+    fun ValuePill(pillModifier: Modifier) {
         if (onValueClick != null) {
             val valueInteractionSource = remember { MutableInteractionSource() }
             val isValuePressed by valueInteractionSource.collectIsPressedAsState()
             val valuePressScaleState = animateFloatAsState(
-                targetValue = if (isValuePressed) 0.97f else 1f,
+                targetValue = if (isValuePressed && enabled) 0.97f else 1f,
                 animationSpec = PressScaleSpring,
                 label = "metricValuePressScale",
             )
@@ -530,21 +551,26 @@ fun NutraMetricStepperRow(
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onValueClick()
                 },
+                enabled = enabled,
                 interactionSource = valueInteractionSource,
-                modifier = Modifier
-                    .padding(horizontal = 4.dp)
-                    .widthIn(min = valueMinWidth)
-                    .heightIn(min = NutraButtonSize.Small.height)
+                modifier = pillModifier
+                    .minimumInteractiveComponentSize()
+                    .heightIn(min = effectivePillHeight)
                     .graphicsLayer {
+                        alpha = if (enabled) 1f else NutraDisabledAlpha
                         val s = valuePressScaleState.value
                         scaleX = s
                         scaleY = s
                     }
                     .semantics {
-                        onClick(label = "$label değerini yaz") {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onValueClick()
-                            true
+                        if (enabled) {
+                            onClick(label = "$label değerini yaz") {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onValueClick()
+                                true
+                            }
+                        } else {
+                            disabled()
                         }
                     },
                 shape = NutraTheme.shapes.pill,
@@ -553,7 +579,7 @@ fun NutraMetricStepperRow(
             ) {
                 Box(
                     modifier = Modifier
-                        .defaultMinSize(minHeight = NutraButtonSize.Small.height)
+                        .defaultMinSize(minHeight = effectivePillHeight)
                         .padding(horizontal = 10.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -567,17 +593,16 @@ fun NutraMetricStepperRow(
             }
         } else {
             Surface(
-                modifier = Modifier
-                    .padding(horizontal = 4.dp)
-                    .widthIn(min = valueMinWidth)
-                    .heightIn(min = NutraButtonSize.Small.height),
+                modifier = pillModifier
+                    .heightIn(min = effectivePillHeight)
+                    .graphicsLayer { alpha = if (enabled) 1f else NutraDisabledAlpha },
                 shape = NutraTheme.shapes.pill,
                 color = valueContainerColor,
                 contentColor = NutraTheme.colors.textPrimary,
             ) {
                 Box(
                     modifier = Modifier
-                        .defaultMinSize(minHeight = NutraButtonSize.Small.height)
+                        .defaultMinSize(minHeight = effectivePillHeight)
                         .padding(horizontal = 10.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -590,7 +615,78 @@ fun NutraMetricStepperRow(
                 }
             }
         }
-        NutraStepperButton(Icons.Rounded.Add, "$label artır", onIncrement, size = NutraButtonSize.Small.height)
+    }
+
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        // Reserve enough room for full single-line Turkish labels (e.g., "Karbonhidrat") without mid-word wrap
+        val stepperClusterWidth = 48.dp * 2 + valueMinWidth + 16.dp
+        val minLabelWidth = (116.dp * fontScale)
+        val useStackedLayout = (maxWidth - stepperClusterWidth) < minLabelWidth
+
+        if (useStackedLayout) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                LabelSection(
+                    Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer { alpha = if (enabled) 1f else NutraDisabledAlpha },
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    NutraStepperButton(
+                        icon = NutraIcons.Remove,
+                        contentDescription = "$label azalt",
+                        onClick = onDecrement,
+                        size = NutraButtonSize.Small.height,
+                        enabled = enabled,
+                    )
+                    ValuePill(Modifier.weight(1f))
+                    NutraStepperButton(
+                        icon = Icons.Rounded.Add,
+                        contentDescription = "$label artır",
+                        onClick = onIncrement,
+                        size = NutraButtonSize.Small.height,
+                        enabled = enabled,
+                    )
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LabelSection(
+                    Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
+                        .graphicsLayer { alpha = if (enabled) 1f else NutraDisabledAlpha },
+                )
+                NutraStepperButton(
+                    icon = NutraIcons.Remove,
+                    contentDescription = "$label azalt",
+                    onClick = onDecrement,
+                    size = NutraButtonSize.Small.height,
+                    enabled = enabled,
+                )
+                ValuePill(
+                    Modifier
+                        .padding(horizontal = 4.dp)
+                        .widthIn(min = valueMinWidth),
+                )
+                NutraStepperButton(
+                    icon = Icons.Rounded.Add,
+                    contentDescription = "$label artır",
+                    onClick = onIncrement,
+                    size = NutraButtonSize.Small.height,
+                    enabled = enabled,
+                )
+            }
+        }
     }
 }
 

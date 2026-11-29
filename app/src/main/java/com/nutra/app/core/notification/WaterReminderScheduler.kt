@@ -18,8 +18,8 @@ import com.nutra.app.R
 import com.nutra.app.core.designsystem.NutraFormatters
 import com.nutra.app.domain.model.WaterReminderSettings
 import dagger.hilt.android.qualifiers.ApplicationContext
-import java.time.LocalDateTime
 import java.time.ZoneId
+import java.time.ZonedDateTime
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -92,12 +92,48 @@ open class WaterReminderScheduler @Inject constructor(
             Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
                 putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
                 putExtra(Settings.EXTRA_CHANNEL_ID, CHANNEL_ID)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
         } else {
             Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
                 putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
         }
+    }
+
+    internal fun computeNextTriggerEpochMillis(
+        now: ZonedDateTime,
+        settings: WaterReminderSettings,
+        minLeadSeconds: Long = 5L,
+    ): Long? {
+        val safe = WaterReminderScheduleCalculator.sanitize(settings)
+        if (!safe.enabled) return null
+        val safeLeadSeconds = minLeadSeconds.coerceAtLeast(1L)
+        val nextTriggerLocal = WaterReminderScheduleCalculator.computeNextTriggerDateTime(
+            now = now.toLocalDateTime(),
+            settings = safe,
+            minLeadSeconds = safeLeadSeconds,
+        ) ?: return null
+
+        val zone = now.zone
+        val minTargetMillis = now.toInstant().toEpochMilli() + safeLeadSeconds * 1000L
+        var candidate = nextTriggerLocal.atZone(zone)
+        if (candidate.toInstant().toEpochMilli() < minTargetMillis) {
+            // During DST fall-back overlap hour, local wall time resolves to the earlier offset;
+            // switch to the later (standard-time) offset so the alarm never lands in the past.
+            val laterOffset = candidate.withLaterOffsetAtOverlap()
+            candidate = if (laterOffset.toInstant().toEpochMilli() >= minTargetMillis) {
+                laterOffset
+            } else {
+                // Still behind (e.g., clock jump edge): advance from current instant by min lead
+                ZonedDateTime.ofInstant(
+                    java.time.Instant.ofEpochMilli(minTargetMillis),
+                    zone,
+                )
+            }
+        }
+        return maxOf(candidate.toInstant().toEpochMilli(), minTargetMillis)
     }
 
     open fun sync(settings: WaterReminderSettings, minLeadSeconds: Long = 5L) {
@@ -108,19 +144,14 @@ open class WaterReminderScheduler @Inject constructor(
             return
         }
 
-        val nextTrigger = WaterReminderScheduleCalculator.computeNextTriggerDateTime(
-            now = LocalDateTime.now(),
+        val triggerAtMillis = computeNextTriggerEpochMillis(
+            now = ZonedDateTime.now(ZoneId.systemDefault()),
             settings = safe,
             minLeadSeconds = minLeadSeconds,
         ) ?: run {
             cancel()
             return
         }
-
-        val triggerAtMillis = nextTrigger
-            .atZone(ZoneId.systemDefault())
-            .toInstant()
-            .toEpochMilli()
 
         val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return
         val pendingIntent = buildTriggerPendingIntent()

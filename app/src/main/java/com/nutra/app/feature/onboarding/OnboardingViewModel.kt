@@ -61,6 +61,11 @@ class OnboardingViewModel @Inject constructor(
         const val KEY_TARGET_WEIGHT = "onboarding_target_weight"
         const val KEY_ACTIVITY = "onboarding_activity"
         const val KEY_IS_CUSTOMIZED = "onboarding_is_customized"
+        const val KEY_CUSTOM_CALORIES = "onboarding_custom_calories"
+        const val KEY_CUSTOM_PROTEIN = "onboarding_custom_protein"
+        const val KEY_CUSTOM_CARBS = "onboarding_custom_carbs"
+        const val KEY_CUSTOM_FAT = "onboarding_custom_fat"
+        const val KEY_CUSTOM_WATER = "onboarding_custom_water"
         const val DEFAULT_WEIGHT_KG = 75f
     }
 
@@ -68,32 +73,52 @@ class OnboardingViewModel @Inject constructor(
 
     private var calorieScalingBaseline: MacroGoals? = null
 
+    private fun restoreCustomGoals(): MacroGoals? {
+        val cal = savedStateHandle.get<Int>(KEY_CUSTOM_CALORIES) ?: return null
+        val p = savedStateHandle.get<Int>(KEY_CUSTOM_PROTEIN) ?: return null
+        val c = savedStateHandle.get<Int>(KEY_CUSTOM_CARBS) ?: return null
+        val f = savedStateHandle.get<Int>(KEY_CUSTOM_FAT) ?: return null
+        val w = savedStateHandle.get<Int>(KEY_CUSTOM_WATER) ?: return null
+        return MacroGoals(
+            calories = cal.coerceIn(onboardingGoalBounds.minCalories, onboardingGoalBounds.maxCalories),
+            proteinGrams = p.coerceIn(onboardingGoalBounds.minProtein, onboardingGoalBounds.maxProtein),
+            carbsGrams = c.coerceIn(onboardingGoalBounds.minCarbs, onboardingGoalBounds.maxCarbs),
+            fatGrams = f.coerceIn(onboardingGoalBounds.minFat, onboardingGoalBounds.maxFat),
+            waterMl = w.coerceIn(onboardingGoalBounds.minWaterMl, onboardingGoalBounds.maxWaterMl),
+        )
+    }
+
     private val _uiState = MutableStateFlow(
-        OnboardingUiState(
-            stepIndex = (savedStateHandle.get<Int>(KEY_STEP_INDEX) ?: 0).coerceIn(0, 2),
-            goalType = savedStateHandle.get<String>(KEY_GOAL_TYPE)
-                ?.let { runCatching { GoalType.valueOf(it) }.getOrNull() }
-                ?: GoalType.LOSE_WEIGHT,
-            sex = savedStateHandle.get<String>(KEY_SEX)
-                ?.let { runCatching { BiologicalSex.valueOf(it) }.getOrNull() }
-                ?: BiologicalSex.MALE,
-            age = (savedStateHandle.get<Int>(KEY_AGE) ?: 28)
-                .coerceIn(BodyMetricBounds.MIN_AGE, BodyMetricBounds.MAX_AGE),
-            heightCm = (savedStateHandle.get<Int>(KEY_HEIGHT) ?: 176)
-                .coerceIn(BodyMetricBounds.MIN_HEIGHT_CM, BodyMetricBounds.MAX_HEIGHT_CM),
-            currentWeightKg = (savedStateHandle.get<Float>(KEY_CURRENT_WEIGHT) ?: DEFAULT_WEIGHT_KG)
-                .takeIf { it.isFinite() }
-                ?.coerceIn(BodyMetricBounds.MIN_WEIGHT_KG, BodyMetricBounds.MAX_WEIGHT_KG)
-                ?: DEFAULT_WEIGHT_KG,
-            targetWeightKg = (savedStateHandle.get<Float>(KEY_TARGET_WEIGHT) ?: 70f)
-                .takeIf { it.isFinite() }
-                ?.coerceIn(BodyMetricBounds.MIN_WEIGHT_KG, BodyMetricBounds.MAX_WEIGHT_KG)
-                ?: 70f,
-            activityLevel = savedStateHandle.get<String>(KEY_ACTIVITY)
-                ?.let { runCatching { ActivityLevel.valueOf(it) }.getOrNull() }
-                ?: ActivityLevel.MODERATE,
-            isCustomized = savedStateHandle.get<Boolean>(KEY_IS_CUSTOMIZED) ?: false,
-        ),
+        run {
+            val restoredCustom = restoreCustomGoals()
+            val restoredIsCustomized = (savedStateHandle.get<Boolean>(KEY_IS_CUSTOMIZED) ?: false) && restoredCustom != null
+            OnboardingUiState(
+                stepIndex = (savedStateHandle.get<Int>(KEY_STEP_INDEX) ?: 0).coerceIn(0, 2),
+                goalType = savedStateHandle.get<String>(KEY_GOAL_TYPE)
+                    ?.let { runCatching { GoalType.valueOf(it) }.getOrNull() }
+                    ?: GoalType.LOSE_WEIGHT,
+                sex = savedStateHandle.get<String>(KEY_SEX)
+                    ?.let { runCatching { BiologicalSex.valueOf(it) }.getOrNull() }
+                    ?: BiologicalSex.MALE,
+                age = (savedStateHandle.get<Int>(KEY_AGE) ?: 28)
+                    .coerceIn(BodyMetricBounds.MIN_AGE, BodyMetricBounds.MAX_AGE),
+                heightCm = (savedStateHandle.get<Int>(KEY_HEIGHT) ?: 176)
+                    .coerceIn(BodyMetricBounds.MIN_HEIGHT_CM, BodyMetricBounds.MAX_HEIGHT_CM),
+                currentWeightKg = (savedStateHandle.get<Float>(KEY_CURRENT_WEIGHT) ?: DEFAULT_WEIGHT_KG)
+                    .takeIf { it.isFinite() }
+                    ?.coerceIn(BodyMetricBounds.MIN_WEIGHT_KG, BodyMetricBounds.MAX_WEIGHT_KG)
+                    ?: DEFAULT_WEIGHT_KG,
+                targetWeightKg = (savedStateHandle.get<Float>(KEY_TARGET_WEIGHT) ?: 70f)
+                    .takeIf { it.isFinite() }
+                    ?.coerceIn(BodyMetricBounds.MIN_WEIGHT_KG, BodyMetricBounds.MAX_WEIGHT_KG)
+                    ?: 70f,
+                activityLevel = savedStateHandle.get<String>(KEY_ACTIVITY)
+                    ?.let { runCatching { ActivityLevel.valueOf(it) }.getOrNull() }
+                    ?: ActivityLevel.MODERATE,
+                customGoals = restoredCustom ?: MacroGoals(),
+                isCustomized = restoredIsCustomized,
+            )
+        },
     )
     val uiState: StateFlow<OnboardingUiState> = _uiState.asStateFlow()
 
@@ -111,6 +136,11 @@ class OnboardingViewModel @Inject constructor(
         savedStateHandle[KEY_TARGET_WEIGHT] = state.targetWeightKg
         savedStateHandle[KEY_ACTIVITY] = state.activityLevel.name
         savedStateHandle[KEY_IS_CUSTOMIZED] = state.isCustomized
+        savedStateHandle[KEY_CUSTOM_CALORIES] = state.customGoals.calories
+        savedStateHandle[KEY_CUSTOM_PROTEIN] = state.customGoals.proteinGrams
+        savedStateHandle[KEY_CUSTOM_CARBS] = state.customGoals.carbsGrams
+        savedStateHandle[KEY_CUSTOM_FAT] = state.customGoals.fatGrams
+        savedStateHandle[KEY_CUSTOM_WATER] = state.customGoals.waterMl
     }
 
     fun selectGoalType(goalType: GoalType) = updateAndRecalculate {
@@ -193,13 +223,14 @@ class OnboardingViewModel @Inject constructor(
 
     fun setCustomCalories(calories: Int) {
         _uiState.update { state ->
+            if (state.isAdolescentObservationMode) return@update state
             val baseline = calorieScalingBaseline ?: state.customGoals.also { calorieScalingBaseline = it }
             val updated = calculatorUseCase.scaleMacrosForCalorieGoal(
                 baselineGoals = baseline,
                 targetCalories = calories,
                 bounds = onboardingGoalBounds,
             ).copy(waterMl = state.customGoals.waterMl)
-            state.copy(customGoals = updated, isCustomized = true)
+            state.copy(customGoals = updated, isCustomized = true).also(::persistDraft)
         }
     }
 
@@ -230,25 +261,27 @@ class OnboardingViewModel @Inject constructor(
             state.copy(
                 customGoals = state.customGoals.copy(waterMl = nextWater),
                 isCustomized = true,
-            )
+            ).also(::persistDraft)
         }
     }
 
     private inline fun updateMacrosAndRecalculateCalories(transform: (MacroGoals) -> MacroGoals) {
+        if (_uiState.value.isAdolescentObservationMode) return
         calorieScalingBaseline = null
         _uiState.update { state ->
+            if (state.isAdolescentObservationMode) return@update state
             val updated = calculatorUseCase.recalculateCaloriesFromMacros(
                 goals = transform(state.customGoals),
                 bounds = onboardingGoalBounds,
             )
-            state.copy(customGoals = updated, isCustomized = true)
+            state.copy(customGoals = updated, isCustomized = true).also(::persistDraft)
         }
     }
 
     fun resetToMifflinFormula() {
         calorieScalingBaseline = null
         _uiState.update { state ->
-            state.copy(customGoals = state.calculatedGoals, isCustomized = false)
+            state.copy(customGoals = state.calculatedGoals, isCustomized = false).also(::persistDraft)
         }
     }
 
@@ -292,7 +325,12 @@ class OnboardingViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 val effectiveGoalType = if (state.isAdolescentObservationMode) GoalType.MAINTAIN else state.goalType
-                val effectiveGoals = if (state.isAdolescentObservationMode) state.calculatedGoals else state.customGoals
+                // In adolescent observation mode, keep reference maintenance energy/macros while preserving user water choice.
+                val effectiveGoals = if (state.isAdolescentObservationMode) {
+                    state.calculatedGoals.copy(waterMl = state.customGoals.waterMl)
+                } else {
+                    state.customGoals
+                }
                 val effectiveTargetWeight = if (state.isAdolescentObservationMode) state.currentWeightKg else state.targetWeightKg
 
                 nutritionRepository.logWeight(
@@ -338,7 +376,13 @@ class OnboardingViewModel @Inject constructor(
             )
             updated.copy(
                 calculatedGoals = calc,
-                customGoals = if (updated.isCustomized && !updated.isAdolescentObservationMode) updated.customGoals else calc,
+                customGoals = when {
+                    updated.isAdolescentObservationMode -> calc.copy(
+                        waterMl = if (updated.isCustomized) updated.customGoals.waterMl else calc.waterMl,
+                    )
+                    updated.isCustomized -> updated.customGoals
+                    else -> calc
+                },
             ).also(::persistDraft)
         }
     }

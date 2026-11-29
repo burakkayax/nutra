@@ -1,7 +1,11 @@
 package com.nutra.app.feature.logging
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
@@ -15,15 +19,19 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -41,7 +49,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -123,7 +130,7 @@ fun AddFoodModalSheet(
         else -> null
     }
 
-    fun navigateBackFromSubpage() {
+    val navigateBackFromSubpage: () -> Unit = {
         when (activeSubPage) {
             is AddFoodSubPage.Portion -> onClosePortionPicker()
             AddFoodSubPage.CustomFood -> onCloseCustomFoodCreator()
@@ -162,20 +169,26 @@ fun AddFoodModalSheet(
     NutraModalSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
     ) {
         val colors = NutraTheme.colors
         val density = LocalDensity.current.density
         val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
         val reducedMotion = NutraTheme.reducedMotion
         val subPageBackState = rememberPredictiveBackOverlayState(activeSubPage)
-        val isCatalogInteractive = activeSubPage == null && !subPageBackState.isCommittingExit
-        val latestCatalogInteractive by rememberUpdatedState(isCatalogInteractive)
+        val isCatalogInteractive =
+            activeSubPage == null && !subPageBackState.hasRenderedOverlay && !subPageBackState.isCommittingExit
+        val snackbarBottomPadding by animateDpAsState(
+            targetValue = if (activeSubPage == null) 14.dp else 82.dp,
+            animationSpec = if (reducedMotion) snap() else tween(180),
+            label = "sheetSnackbarBottom",
+        )
 
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(0.94f)
-                .imePadding(),
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 // Sheet header
@@ -188,14 +201,14 @@ fun AddFoodModalSheet(
                 ) {
                     AnimatedVisibility(
                         visible = activeSubPage != null,
-                        enter = fadeIn(tween(150)) + expandHorizontally(tween(160)),
-                        exit = fadeOut(tween(110)) + shrinkHorizontally(tween(140)),
+                        enter = if (reducedMotion) EnterTransition.None else fadeIn(tween(150)) + expandHorizontally(tween(160)),
+                        exit = if (reducedMotion) ExitTransition.None else fadeOut(tween(110)) + shrinkHorizontally(tween(140)),
                     ) {
                         NutraIconButton(
                             icon = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = "Geri",
-                            onClick = ::navigateBackFromSubpage,
-                            size = 40.dp,
+                            onClick = navigateBackFromSubpage,
+                            size = 44.dp,
                         )
                     }
 
@@ -253,22 +266,22 @@ fun AddFoodModalSheet(
                             },
                         )
                         .focusProperties { canFocus = isCatalogInteractive }
-                        .pointerInput(Unit) {
-                            awaitPointerEventScope {
-                                while (true) {
-                                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                                    if (!latestCatalogInteractive) {
-                                        event.changes.forEach { it.consume() }
-                                    }
-                                }
-                            }
-                        }
 
                     Box(
                         modifier = if (isCatalogInteractive) {
                             catalogBaseModifier
                         } else {
-                            catalogBaseModifier.clearAndSetSemantics {}
+                            catalogBaseModifier
+                                .clearAndSetSemantics {}
+                                .pointerInput(Unit) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            awaitPointerEvent(PointerEventPass.Initial)
+                                                .changes
+                                                .forEach { it.consume() }
+                                        }
+                                    }
+                                }
                         },
                     ) {
                         CatalogAndSmartComboTab(
@@ -292,7 +305,7 @@ fun AddFoodModalSheet(
                     NutraPredictiveBackOverlayHost(
                         currentDestination = activeSubPage,
                         state = subPageBackState,
-                        onDismiss = ::navigateBackFromSubpage,
+                        onDismiss = navigateBackFromSubpage,
                         deviceCornerRadiusPx = 0f,
                         modifier = Modifier.zIndex(2f),
                     ) { page ->
@@ -332,7 +345,7 @@ fun AddFoodModalSheet(
                     .padding(
                         start = NutraTheme.spacing.screen,
                         end = NutraTheme.spacing.screen,
-                        bottom = if (activeSubPage == null) 14.dp else 82.dp,
+                        bottom = snackbarBottomPadding,
                     ),
             )
         }
@@ -340,7 +353,7 @@ fun AddFoodModalSheet(
 }
 
 /**
- * Header pillbox with a leading downward arrow and active meal label that opens
+ * Header pillbox with active meal label and a trailing downward arrow that opens
  * a dropdown menu to switch the target meal without leaving the current sheet state.
  */
 @Composable
@@ -351,10 +364,11 @@ private fun MealSelectorDropdownPill(
     compact: Boolean = false,
 ) {
     val haptic = LocalHapticFeedback.current
+    val reducedMotion = NutraTheme.reducedMotion
     var expanded by remember { mutableStateOf(false) }
     val arrowRotationState = animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
-        animationSpec = tween(180),
+        animationSpec = if (reducedMotion) snap() else tween(180),
         label = "mealDropdownArrow",
     )
 
@@ -372,10 +386,18 @@ private fun MealSelectorDropdownPill(
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     expanded = true
                 }
-                .padding(start = 8.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+                .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            Text(
+                text = activeMeal.title,
+                style = NutraTheme.typography.labelSmall,
+                color = NutraTheme.colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
             Icon(
                 imageVector = Icons.Rounded.KeyboardArrowDown,
                 contentDescription = null,
@@ -383,13 +405,6 @@ private fun MealSelectorDropdownPill(
                 modifier = Modifier
                     .size(18.dp)
                     .graphicsLayer { rotationZ = arrowRotationState.value },
-            )
-            Text(
-                text = activeMeal.title,
-                style = NutraTheme.typography.labelSmall,
-                color = NutraTheme.colors.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
         }
 

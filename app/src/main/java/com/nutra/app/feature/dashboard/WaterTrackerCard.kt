@@ -2,6 +2,7 @@ package com.nutra.app.feature.dashboard
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.LocalIndication
@@ -23,18 +24,20 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nutra.app.core.designsystem.NutraCard
+import com.nutra.app.core.designsystem.NutraDisabledAlpha
 import com.nutra.app.core.designsystem.NutraFormatters
 import com.nutra.app.core.designsystem.NutraIconButton
 import com.nutra.app.core.designsystem.NutraIcons
@@ -105,7 +108,9 @@ internal fun WaterTrackerCard(
             contentDescription = "Su takibi $currentWaterMl / $safeTarget ml, %$targetPercent",
         )
 
-        val useGridWaterPills = isCompactWidthOrLargeFont()
+        val useGridWaterPills = isCompactWidthOrLargeFont() ||
+            LocalConfiguration.current.screenWidthDp <= 360 ||
+            LocalDensity.current.fontScale >= 1.15f
         if (useGridWaterPills) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -181,9 +186,10 @@ private fun AnimatedWaterAmountText(
     currentWaterMl: Int,
     modifier: Modifier = Modifier,
 ) {
+    val reducedMotion = NutraTheme.reducedMotion
     val animatedWater by animateIntAsState(
         targetValue = currentWaterMl,
-        animationSpec = tween(220),
+        animationSpec = if (reducedMotion) snap() else tween(220),
         label = "waterMl",
     )
     Text(
@@ -200,16 +206,17 @@ private fun AnimatedWaterPercentText(
     safeTarget: Int,
     isGoalReached: Boolean,
 ) {
+    val reducedMotion = NutraTheme.reducedMotion
     val animatedWater by animateIntAsState(
         targetValue = currentWaterMl,
-        animationSpec = tween(220),
+        animationSpec = if (reducedMotion) snap() else tween(220),
         label = "waterPercent",
     )
     val actualPercent = ((animatedWater.toFloat() / safeTarget.toFloat()) * 100f).roundToInt()
     Text(
         text = "%$actualPercent tamamlandı",
         style = NutraTheme.typography.caption,
-        color = if (isGoalReached) NutraTheme.colors.onAccentSoft else NutraTheme.colors.textTertiary,
+        color = if (isGoalReached) NutraTheme.colors.textPrimary else NutraTheme.colors.textTertiary,
     )
 }
 
@@ -221,18 +228,19 @@ private fun WaterQuickPill(
     enabled: Boolean = true,
 ) {
     val haptic = LocalHapticFeedback.current
+    val reducedMotion = NutraTheme.reducedMotion
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val pressScaleState = animateFloatAsState(
-        targetValue = if (isPressed && enabled) 0.95f else 1f,
-        animationSpec = WaterPillPressSpring,
+        targetValue = if (isPressed && enabled && !reducedMotion) 0.95f else 1f,
+        animationSpec = if (reducedMotion) snap() else WaterPillPressSpring,
         label = "waterPillScale",
     )
     Box(
         modifier = modifier
             .heightIn(min = 48.dp)
             .graphicsLayer {
-                alpha = if (enabled) 1f else 0.4f
+                alpha = if (enabled) 1f else NutraDisabledAlpha
                 val s = pressScaleState.value
                 scaleX = s
                 scaleY = s

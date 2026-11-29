@@ -18,6 +18,8 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -78,6 +80,8 @@ import com.nutra.app.core.designsystem.NutraButtonSize
 import com.nutra.app.core.designsystem.NutraButtonStyle
 import com.nutra.app.core.designsystem.NutraCard
 import com.nutra.app.core.designsystem.NutraContentMaxWidth
+import com.nutra.app.core.designsystem.NutraDisabledAlpha
+import com.nutra.app.core.designsystem.rememberDisplayCornerRadiusPx
 import com.nutra.app.core.designsystem.NutraDialog
 import com.nutra.app.core.designsystem.NutraDivider
 import com.nutra.app.core.designsystem.NutraDot
@@ -131,6 +135,7 @@ fun OnboardingScreen(
     val density = LocalDensity.current.density
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val reducedMotion = NutraTheme.reducedMotion
+    val deviceCornerRadiusPx = rememberDisplayCornerRadiusPx()
     var activeField by remember { mutableStateOf<OnboardingNumericField?>(null) }
     var showSkipDialog by remember { mutableStateOf(false) }
 
@@ -226,7 +231,7 @@ fun OnboardingScreen(
                     repeat(3) { idx ->
                         val filled = idx <= state.stepIndex
                         val barColorState = animateColorAsState(
-                            targetValue = if (filled) colors.ink else colors.controlBorder.copy(alpha = 0.45f),
+                            targetValue = if (filled) colors.ink else colors.controlBorder,
                             animationSpec = tween(220),
                             label = "stepBar$idx",
                         )
@@ -260,7 +265,7 @@ fun OnboardingScreen(
                                 transformProvider = {
                                     stepBackState.currentTransform(
                                         density = density,
-                                        deviceCornerRadiusPx = 0f,
+                                        deviceCornerRadiusPx = deviceCornerRadiusPx,
                                         isDarkTheme = colors.isDark,
                                         reducedMotion = reducedMotion,
                                         isRtl = isRtl,
@@ -279,7 +284,19 @@ fun OnboardingScreen(
                         OnboardingStepBody(
                             step = state.stepIndex - 1,
                             state = state,
-                            viewModel = viewModel,
+                            onSelectGoal = viewModel::selectGoalType,
+                            onSelectSex = viewModel::selectSex,
+                            onAdjustAge = viewModel::adjustAge,
+                            onAdjustHeight = viewModel::adjustHeight,
+                            onAdjustCurrentWeight = viewModel::adjustCurrentWeight,
+                            onAdjustTargetWeight = viewModel::adjustTargetWeight,
+                            onSelectActivity = viewModel::selectActivityLevel,
+                            onAdjustCalories = viewModel::adjustCustomCalories,
+                            onAdjustProtein = viewModel::adjustCustomProtein,
+                            onAdjustCarbs = viewModel::adjustCustomCarbs,
+                            onAdjustFat = viewModel::adjustCustomFat,
+                            onAdjustWater = viewModel::adjustCustomWater,
+                            onReset = viewModel::resetToMifflinFormula,
                             onEditField = {},
                         )
                     }
@@ -291,7 +308,7 @@ fun OnboardingScreen(
                                 transformProvider = {
                                     stepBackState.currentTransform(
                                         density = density,
-                                        deviceCornerRadiusPx = 0f,
+                                        deviceCornerRadiusPx = deviceCornerRadiusPx,
                                         isDarkTheme = colors.isDark,
                                         reducedMotion = reducedMotion,
                                         isRtl = isRtl,
@@ -305,7 +322,19 @@ fun OnboardingScreen(
                         OnboardingStepBody(
                             step = state.stepIndex,
                             state = state,
-                            viewModel = viewModel,
+                            onSelectGoal = viewModel::selectGoalType,
+                            onSelectSex = viewModel::selectSex,
+                            onAdjustAge = viewModel::adjustAge,
+                            onAdjustHeight = viewModel::adjustHeight,
+                            onAdjustCurrentWeight = viewModel::adjustCurrentWeight,
+                            onAdjustTargetWeight = viewModel::adjustTargetWeight,
+                            onSelectActivity = viewModel::selectActivityLevel,
+                            onAdjustCalories = viewModel::adjustCustomCalories,
+                            onAdjustProtein = viewModel::adjustCustomProtein,
+                            onAdjustCarbs = viewModel::adjustCustomCarbs,
+                            onAdjustFat = viewModel::adjustCustomFat,
+                            onAdjustWater = viewModel::adjustCustomWater,
+                            onReset = viewModel::resetToMifflinFormula,
                             onEditField = { activeField = it },
                         )
                     }
@@ -329,7 +358,19 @@ fun OnboardingScreen(
                         OnboardingStepBody(
                             step = step,
                             state = state,
-                            viewModel = viewModel,
+                            onSelectGoal = viewModel::selectGoalType,
+                            onSelectSex = viewModel::selectSex,
+                            onAdjustAge = viewModel::adjustAge,
+                            onAdjustHeight = viewModel::adjustHeight,
+                            onAdjustCurrentWeight = viewModel::adjustCurrentWeight,
+                            onAdjustTargetWeight = viewModel::adjustTargetWeight,
+                            onSelectActivity = viewModel::selectActivityLevel,
+                            onAdjustCalories = viewModel::adjustCustomCalories,
+                            onAdjustProtein = viewModel::adjustCustomProtein,
+                            onAdjustCarbs = viewModel::adjustCustomCarbs,
+                            onAdjustFat = viewModel::adjustCustomFat,
+                            onAdjustWater = viewModel::adjustCustomWater,
+                            onReset = viewModel::resetToMifflinFormula,
                             onEditField = { activeField = it },
                         )
                     }
@@ -371,7 +412,7 @@ fun OnboardingScreen(
         NutraDialog(
             onDismissRequest = { showSkipDialog = false },
             title = "Kurulumu atla?",
-            message = "Varsayılan günlük hedeflerle (${NutraFormatters.formatInt(state.customGoals.calories)} kcal) hemen başlayabilir, ölçülerini ve ilk tartını daha sonra Profil veya İlerleme sekmesinden ekleyebilirsin.",
+            message = "Varsayılan günlük hedeflerle (${NutraFormatters.formatInt(state.calculatedGoals.calories)} kcal) hemen başlayabilir, ölçülerini ve ilk tartını daha sonra Profil veya İlerleme sekmesinden ekleyebilirsin.",
             confirmText = "Atla",
             onConfirm = {
                 showSkipDialog = false
@@ -426,35 +467,47 @@ fun OnboardingScreen(
 private fun OnboardingStepBody(
     step: Int,
     state: OnboardingUiState,
-    viewModel: OnboardingViewModel,
+    onSelectGoal: (GoalType) -> Unit,
+    onSelectSex: (BiologicalSex) -> Unit,
+    onAdjustAge: (Int) -> Unit,
+    onAdjustHeight: (Int) -> Unit,
+    onAdjustCurrentWeight: (Float) -> Unit,
+    onAdjustTargetWeight: (Float) -> Unit,
+    onSelectActivity: (ActivityLevel) -> Unit,
+    onAdjustCalories: (Int) -> Unit,
+    onAdjustProtein: (Int) -> Unit,
+    onAdjustCarbs: (Int) -> Unit,
+    onAdjustFat: (Int) -> Unit,
+    onAdjustWater: (Int) -> Unit,
+    onReset: () -> Unit,
     onEditField: (OnboardingNumericField) -> Unit,
 ) {
     when (step) {
         0 -> GoalSelectionStep(
             selectedGoal = state.goalType,
             isAdolescentObservationMode = state.isAdolescentObservationMode,
-            onSelectGoal = viewModel::selectGoalType,
+            onSelectGoal = onSelectGoal,
         )
 
         1 -> BodyMetricsStep(
             state = state,
-            onSelectSex = viewModel::selectSex,
-            onAdjustAge = viewModel::adjustAge,
-            onAdjustHeight = viewModel::adjustHeight,
-            onAdjustCurrentWeight = viewModel::adjustCurrentWeight,
-            onAdjustTargetWeight = viewModel::adjustTargetWeight,
-            onSelectActivity = viewModel::selectActivityLevel,
+            onSelectSex = onSelectSex,
+            onAdjustAge = onAdjustAge,
+            onAdjustHeight = onAdjustHeight,
+            onAdjustCurrentWeight = onAdjustCurrentWeight,
+            onAdjustTargetWeight = onAdjustTargetWeight,
+            onSelectActivity = onSelectActivity,
             onEditField = onEditField,
         )
 
         else -> DailyPlanReviewStep(
             state = state,
-            onAdjustCalories = viewModel::adjustCustomCalories,
-            onAdjustProtein = viewModel::adjustCustomProtein,
-            onAdjustCarbs = viewModel::adjustCustomCarbs,
-            onAdjustFat = viewModel::adjustCustomFat,
-            onAdjustWater = viewModel::adjustCustomWater,
-            onReset = viewModel::resetToMifflinFormula,
+            onAdjustCalories = onAdjustCalories,
+            onAdjustProtein = onAdjustProtein,
+            onAdjustCarbs = onAdjustCarbs,
+            onAdjustFat = onAdjustFat,
+            onAdjustWater = onAdjustWater,
+            onReset = onReset,
             onEditField = onEditField,
         )
     }
@@ -539,8 +592,8 @@ private fun GoalSelectionStep(
                     subtitle = if (isRestricted) "18 yaş altında hekim/diyetisyen gözetimi gerektirir" else goal.subtitle,
                     icon = icon,
                     selected = goal == selectedGoal,
+                    enabled = !isRestricted,
                     onClick = { if (!isRestricted) onSelectGoal(goal) },
-                    modifier = if (isRestricted) Modifier.graphicsLayer { alpha = 0.45f } else Modifier,
                 )
             }
         }
@@ -700,6 +753,7 @@ private fun BodyMetricsStep(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DailyPlanReviewStep(
     state: OnboardingUiState,
@@ -714,6 +768,7 @@ private fun DailyPlanReviewStep(
     val colors = NutraTheme.colors
     val goals = state.customGoals
     val haptic = LocalHapticFeedback.current
+    val canCustomizeEnergyAndMacros = !state.isAdolescentObservationMode
 
     val proteinKcal = goals.proteinGrams * 4f
     val carbsKcal = goals.carbsGrams * 4f
@@ -739,11 +794,11 @@ private fun DailyPlanReviewStep(
             stepNumber = 3,
             title = "Günlük planın hazır",
             subtitle = if (state.isAdolescentObservationMode) {
-                "18 yaş altı gözlem modu: Referans denge hedefleri gösteriliyor. Kişisel beslenme planı için hekim veya diyetisyene danış."
+                "18 yaş altı gözlem modu: Referans denge hedefleri kilitlidir; yalnızca su hedefini özelleştirebilirsin."
             } else {
                 "Mifflin-St Jeor hesaplamasına göre önerilen hedeflerini istersen özelleştir."
             },
-            trailing = if (state.isCustomized) {
+            trailing = if (state.isCustomized && canCustomizeEnergyAndMacros) {
                 {
                     NutraButton(
                         text = "Sıfırla",
@@ -764,7 +819,7 @@ private fun DailyPlanReviewStep(
             val pillInteractionSource = remember { MutableInteractionSource() }
             val isPillPressed by pillInteractionSource.collectIsPressedAsState()
             val pillPressScaleState = animateFloatAsState(
-                targetValue = if (isPillPressed) 0.97f else 1f,
+                targetValue = if (isPillPressed && canCustomizeEnergyAndMacros) 0.97f else 1f,
                 animationSpec = spring(dampingRatio = 0.72f, stiffness = 550f),
                 label = "caloriePillPressScale",
             )
@@ -789,6 +844,7 @@ private fun DailyPlanReviewStep(
                     contentDescription = "50 kcal azalt",
                     onClick = { onAdjustCalories(-50) },
                     size = 48.dp,
+                    enabled = canCustomizeEnergyAndMacros,
                 )
 
                 Surface(
@@ -796,20 +852,25 @@ private fun DailyPlanReviewStep(
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onEditField(OnboardingNumericField.CALORIES)
                     },
+                    enabled = canCustomizeEnergyAndMacros,
                     interactionSource = pillInteractionSource,
                     modifier = Modifier
-                        .widthIn(min = 144.dp)
+                        .weight(1f, fill = true)
+                        .widthIn(max = 180.dp)
                         .heightIn(min = 48.dp)
                         .graphicsLayer {
+                            alpha = if (canCustomizeEnergyAndMacros) 1f else NutraDisabledAlpha
                             val s = pillPressScaleState.value
                             scaleX = s
                             scaleY = s
                         }
                         .semantics {
-                            onClick(label = "Kalori hedefini yaz") {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onEditField(OnboardingNumericField.CALORIES)
-                                true
+                            if (canCustomizeEnergyAndMacros) {
+                                onClick(label = "Kalori hedefini yaz") {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onEditField(OnboardingNumericField.CALORIES)
+                                    true
+                                }
                             }
                         },
                     shape = NutraTheme.shapes.pill,
@@ -819,7 +880,7 @@ private fun DailyPlanReviewStep(
                     Box(
                         modifier = Modifier
                             .defaultMinSize(minHeight = 48.dp)
-                            .padding(horizontal = 24.dp),
+                            .padding(horizontal = 16.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -837,6 +898,7 @@ private fun DailyPlanReviewStep(
                     contentDescription = "50 kcal artır",
                     onClick = { onAdjustCalories(50) },
                     size = 48.dp,
+                    enabled = canCustomizeEnergyAndMacros,
                 )
             }
 
@@ -851,11 +913,12 @@ private fun DailyPlanReviewStep(
                 modifier = Modifier.padding(top = NutraTheme.spacing.xl),
             )
 
-            Row(
+            FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = NutraTheme.spacing.md),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 MacroShareLegend(color = colors.protein, text = "Protein %$pShare")
                 MacroShareLegend(color = colors.carbs, text = "Karb. %$cShare")
@@ -873,6 +936,7 @@ private fun DailyPlanReviewStep(
                     onDecrement = { onAdjustProtein(-5) },
                     onIncrement = { onAdjustProtein(5) },
                     onValueClick = { onEditField(OnboardingNumericField.PROTEIN) },
+                    enabled = canCustomizeEnergyAndMacros,
                 )
                 NutraDivider()
                 NutraMetricStepperRow(
@@ -882,6 +946,7 @@ private fun DailyPlanReviewStep(
                     onDecrement = { onAdjustCarbs(-5) },
                     onIncrement = { onAdjustCarbs(5) },
                     onValueClick = { onEditField(OnboardingNumericField.CARBS) },
+                    enabled = canCustomizeEnergyAndMacros,
                 )
                 NutraDivider()
                 NutraMetricStepperRow(
@@ -891,6 +956,7 @@ private fun DailyPlanReviewStep(
                     onDecrement = { onAdjustFat(-5) },
                     onIncrement = { onAdjustFat(5) },
                     onValueClick = { onEditField(OnboardingNumericField.FAT) },
+                    enabled = canCustomizeEnergyAndMacros,
                 )
                 NutraDivider()
                 NutraMetricStepperRow(

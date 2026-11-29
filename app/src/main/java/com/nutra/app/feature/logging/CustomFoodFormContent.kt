@@ -1,9 +1,18 @@
 package com.nutra.app.feature.logging
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,13 +21,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -44,6 +52,7 @@ import com.nutra.app.core.designsystem.NutraFormatters
 import com.nutra.app.core.designsystem.NutraSegmentedControl
 import com.nutra.app.core.designsystem.NutraTextField
 import com.nutra.app.core.designsystem.NutraTheme
+import com.nutra.app.core.designsystem.isCompactWidthOrLargeFont
 import com.nutra.app.domain.model.MealType
 import com.nutra.app.domain.model.ServingUnitLabels
 import com.nutra.app.feature.dashboard.CustomFoodDraft
@@ -77,6 +86,10 @@ internal fun CustomFoodCreatorTab(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val colors = NutraTheme.colors
+    val reducedMotion = NutraTheme.reducedMotion
+    val isCompactLayout = isCompactWidthOrLargeFont()
+    val bannerEnter = if (reducedMotion) EnterTransition.None else expandVertically(tween(160)) + fadeIn(tween(140))
+    val bannerExit = if (reducedMotion) ExitTransition.None else shrinkVertically(tween(140)) + fadeOut(tween(110))
     val unitSuffix = ServingUnitLabels.normalizedBaseUnit(draft.baseUnit)
     val isLiquid = unitSuffix == "ml"
 
@@ -124,7 +137,7 @@ internal fun CustomFoodCreatorTab(
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = NutraTheme.spacing.screen),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(NutraTheme.spacing.md),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
@@ -196,7 +209,7 @@ internal fun CustomFoodCreatorTab(
                 )
             }
 
-            if (isGramsInvalid) {
+            AnimatedVisibility(visible = isGramsInvalid, enter = bannerEnter, exit = bannerExit) {
                 Text(
                     text = "${if (isLiquid) "Hacim" else "Gramaj"} 1 – 5.000 $unitSuffix arasında olmalıdır",
                     style = NutraTheme.typography.caption,
@@ -228,101 +241,179 @@ internal fun CustomFoodCreatorTab(
                 },
             )
 
-            if (isCaloriesInvalid) {
-                Text(
-                    text = "Kalori 0 – 20.000 kcal arasında olmalıdır",
-                    style = NutraTheme.typography.caption,
-                    color = colors.dangerText,
-                    modifier = Modifier.padding(start = 4.dp),
-                )
-            } else if (exceedsCalorieDensity) {
-                Text(
-                    text = "100 $unitSuffix başına 950 kcal sınırını aşıyor; kalori veya porsiyon miktarını kontrol et.",
-                    style = NutraTheme.typography.caption,
-                    color = colors.dangerText,
-                    modifier = Modifier.padding(start = 4.dp),
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            AnimatedVisibility(
+                visible = isCaloriesInvalid || exceedsCalorieDensity,
+                enter = bannerEnter,
+                exit = bannerExit,
             ) {
-                NutraTextField(
-                    value = draft.protein,
-                    onValueChange = {
-                        onDraftChange(draft.copy(protein = NutraFormatters.sanitizeNumericInput(it, allowDecimal = true)))
-                    },
-                    label = "Protein",
-                    placeholder = "0",
-                    suffix = "g",
-                    compact = true,
-                    isError = exceedsServingMass,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Decimal,
-                        imeAction = ImeAction.Next,
-                    ),
-                    keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Next) }),
-                    modifier = Modifier.weight(1f),
-                )
-                NutraTextField(
-                    value = draft.carbs,
-                    onValueChange = {
-                        onDraftChange(draft.copy(carbs = NutraFormatters.sanitizeNumericInput(it, allowDecimal = true)))
-                    },
-                    label = "Karb.",
-                    placeholder = "0",
-                    suffix = "g",
-                    compact = true,
-                    isError = exceedsServingMass,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Decimal,
-                        imeAction = ImeAction.Next,
-                    ),
-                    keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Next) }),
-                    modifier = Modifier.weight(1f),
-                )
-                NutraTextField(
-                    value = draft.fat,
-                    onValueChange = {
-                        onDraftChange(draft.copy(fat = NutraFormatters.sanitizeNumericInput(it, allowDecimal = true)))
-                    },
-                    label = "Yağ",
-                    placeholder = "0",
-                    suffix = "g",
-                    compact = true,
-                    isError = exceedsServingMass,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Decimal,
-                        imeAction = ImeAction.Done,
-                    ),
-                    keyboardActions = KeyboardActions(
-                        onDone = {
-                            keyboardController?.hide()
-                            if (isFormValid) submitCustomFood()
-                        },
-                    ),
-                    modifier = Modifier.weight(1f),
-                )
-            }
-
-            if (exceedsServingMass) {
                 Text(
-                    text = "Protein + karbonhidrat + yağ toplamı (${NutraFormatters.formatMacroGrams(macroMassSum)} g), porsiyon miktarını aşamaz.",
+                    text = if (isCaloriesInvalid) {
+                        "Kalori 0 – 20.000 kcal arasında olmalıdır"
+                    } else {
+                        "100 $unitSuffix başına 950 kcal sınırını aşıyor; kalori veya porsiyon miktarını kontrol et."
+                    },
                     style = NutraTheme.typography.caption,
                     color = colors.dangerText,
                     modifier = Modifier.padding(start = 4.dp),
                 )
-            } else if (hasCalorieMacroMismatch) {
+            }
+
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val stackMacros = isCompactLayout || maxWidth < 330.dp
+                if (stackMacros) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            NutraTextField(
+                                value = draft.protein,
+                                onValueChange = {
+                                    onDraftChange(draft.copy(protein = NutraFormatters.sanitizeNumericInput(it, allowDecimal = true)))
+                                },
+                                label = "Protein",
+                                placeholder = "0",
+                                suffix = "g",
+                                compact = true,
+                                isError = exceedsServingMass,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Decimal,
+                                    imeAction = ImeAction.Next,
+                                ),
+                                keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Next) }),
+                                modifier = Modifier.weight(1f),
+                            )
+                            NutraTextField(
+                                value = draft.carbs,
+                                onValueChange = {
+                                    onDraftChange(draft.copy(carbs = NutraFormatters.sanitizeNumericInput(it, allowDecimal = true)))
+                                },
+                                label = "Karb.",
+                                placeholder = "0",
+                                suffix = "g",
+                                compact = true,
+                                isError = exceedsServingMass,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Decimal,
+                                    imeAction = ImeAction.Next,
+                                ),
+                                keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Next) }),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        NutraTextField(
+                            value = draft.fat,
+                            onValueChange = {
+                                onDraftChange(draft.copy(fat = NutraFormatters.sanitizeNumericInput(it, allowDecimal = true)))
+                            },
+                            label = "Yağ",
+                            placeholder = "0",
+                            suffix = "g",
+                            compact = true,
+                            isError = exceedsServingMass,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Decimal,
+                                imeAction = ImeAction.Done,
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onDone = {
+                                    keyboardController?.hide()
+                                    if (isFormValid) submitCustomFood()
+                                },
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        NutraTextField(
+                            value = draft.protein,
+                            onValueChange = {
+                                onDraftChange(draft.copy(protein = NutraFormatters.sanitizeNumericInput(it, allowDecimal = true)))
+                            },
+                            label = "Protein",
+                            placeholder = "0",
+                            suffix = "g",
+                            compact = true,
+                            isError = exceedsServingMass,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Decimal,
+                                imeAction = ImeAction.Next,
+                            ),
+                            keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Next) }),
+                            modifier = Modifier.weight(1f),
+                        )
+                        NutraTextField(
+                            value = draft.carbs,
+                            onValueChange = {
+                                onDraftChange(draft.copy(carbs = NutraFormatters.sanitizeNumericInput(it, allowDecimal = true)))
+                            },
+                            label = "Karb.",
+                            placeholder = "0",
+                            suffix = "g",
+                            compact = true,
+                            isError = exceedsServingMass,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Decimal,
+                                imeAction = ImeAction.Next,
+                            ),
+                            keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Next) }),
+                            modifier = Modifier.weight(1f),
+                        )
+                        NutraTextField(
+                            value = draft.fat,
+                            onValueChange = {
+                                onDraftChange(draft.copy(fat = NutraFormatters.sanitizeNumericInput(it, allowDecimal = true)))
+                            },
+                            label = "Yağ",
+                            placeholder = "0",
+                            suffix = "g",
+                            compact = true,
+                            isError = exceedsServingMass,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Decimal,
+                                imeAction = ImeAction.Done,
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onDone = {
+                                    keyboardController?.hide()
+                                    if (isFormValid) submitCustomFood()
+                                },
+                            ),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = exceedsServingMass || hasCalorieMacroMismatch,
+                enter = bannerEnter,
+                exit = bannerExit,
+            ) {
                 Text(
-                    text = "Girilen kalori, makro toplamından (~${NutraFormatters.formatInt(macroEstimatedCalories)} kcal) belirgin farklı görünüyor.",
+                    text = if (exceedsServingMass) {
+                        "Protein + karbonhidrat + yağ toplamı (${NutraFormatters.formatMacroGrams(macroMassSum)} g), porsiyon miktarını aşamaz."
+                    } else {
+                        "Girilen kalori, makro toplamından (~${NutraFormatters.formatInt(macroEstimatedCalories)} kcal) belirgin farklı görünüyor."
+                    },
                     style = NutraTheme.typography.caption,
-                    color = colors.warningText,
+                    color = if (exceedsServingMass) colors.dangerText else colors.warningText,
                     modifier = Modifier.padding(start = 4.dp),
                 )
             }
 
-            if (macroEstimatedCalories > 0) {
+            AnimatedVisibility(
+                visible = macroEstimatedCalories > 0,
+                enter = bannerEnter,
+                exit = bannerExit,
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -339,7 +430,8 @@ internal fun CustomFoodCreatorTab(
                     if (parsedCalories != macroEstimatedCalories && macroEstimatedCalories in 0..20000) {
                         Box(
                             modifier = Modifier
-                                .heightIn(min = 40.dp)
+                                .minimumInteractiveComponentSize()
+                                .heightIn(min = 44.dp)
                                 .clip(NutraTheme.shapes.pill)
                                 .background(colors.accentSoft)
                                 .clickable(role = Role.Button) {
@@ -365,8 +457,12 @@ internal fun CustomFoodCreatorTab(
         NutraDivider()
         NutraBottomActionBar(includeNavigationInsets = false) {
             NutraButton(
-                text = "Kaydet ve ${mealType.toDativeTurkishLabel()} ekle",
-                onClick = ::submitCustomFood,
+                text = if (isCompactLayout) {
+                    "Kaydet ve ekle"
+                } else {
+                    "Kaydet ve ${mealType.toDativeTurkishLabel()} ekle"
+                },
+                onClick = { submitCustomFood() },
                 style = NutraButtonStyle.Primary,
                 size = NutraButtonSize.Medium,
                 enabled = isFormValid,

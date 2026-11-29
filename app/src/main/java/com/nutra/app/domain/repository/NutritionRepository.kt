@@ -30,6 +30,7 @@ import com.nutra.app.domain.model.MealLogItem
 import com.nutra.app.domain.model.MealSummary
 import com.nutra.app.domain.model.MealType
 import com.nutra.app.domain.model.MetabolismSnapshotRecord
+import com.nutra.app.domain.model.ServingUnit
 import com.nutra.app.domain.model.ServingUnitLabels
 import com.nutra.app.domain.model.UserProfile
 import com.nutra.app.domain.model.WeightEntry
@@ -38,6 +39,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharedFlow
@@ -60,6 +62,7 @@ import kotlinx.serialization.json.encodeToStream
 import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.time.Clock
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 import java.util.UUID
@@ -97,6 +100,7 @@ data class BackupValidationReport(
     val skippedFoodFeedback: Int,
     val warnings: List<String>,
     val blockingError: String?,
+    val validFavoriteFoods: Int = 0,
 ) {
     val totalSkippedCount: Int
         get() = skippedCustomFoods + skippedMealLogs + skippedWaterDays +
@@ -150,8 +154,9 @@ internal fun analyzeBackupPayload(payload: NutraBackupPayload): BackupValidation
         blockingError = "Bu yedek sürümü (v${payload.version}) bu uygulama sürümüyle uyumlu değil."
     }
 
-    val validCustom = payload.customFoods.count { isValidBackupFood(it) }
-    val skippedCustom = payload.customFoods.size - validCustom
+    val validCustom = payload.customFoods.count { it.isCustom && isValidBackupFood(it) }
+    val validFavorites = payload.customFoods.count { !it.isCustom && isValidBackupFood(it) }
+    val skippedCustom = payload.customFoods.count { !isValidBackupFood(it) }
     val validMeals = payload.mealLogs.count { isValidBackupMealLog(it) }
     val skippedMeals = payload.mealLogs.size - validMeals
     val validWater = payload.waterLogs.keys.count(::isValidBackupIsoDate)
@@ -198,6 +203,7 @@ internal fun analyzeBackupPayload(payload: NutraBackupPayload): BackupValidation
         skippedFoodFeedback = skippedFeedback,
         warnings = warnings,
         blockingError = blockingError,
+        validFavoriteFoods = validFavorites,
     )
 }
 
@@ -264,12 +270,20 @@ private fun isValidBackupIsoDate(dateIso: String): Boolean =
     runCatching { LocalDate.parse(dateIso) }.isSuccess
 
 @Singleton
-open class NutritionRepository @Inject constructor(
-    @ApplicationContext private val appContext: Context,
+open class NutritionRepository internal constructor(
+    private val appContext: Context,
     private val database: NutraDatabase,
     private val nutraDao: NutraDao,
     private val preferencesDataStore: UserPreferencesDataStore,
+    private val clock: Clock,
 ) {
+    @Inject
+    constructor(
+        @ApplicationContext appContext: Context,
+        database: NutraDatabase,
+        nutraDao: NutraDao,
+        preferencesDataStore: UserPreferencesDataStore,
+    ) : this(appContext, database, nutraDao, preferencesDataStore, Clock.systemDefaultZone())
     private val repositoryScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val seedMutex = Mutex()
     private val storageMutex = Mutex()
@@ -541,40 +555,44 @@ open class NutritionRepository @Inject constructor(
     }
 
     suspend fun dismissAdaptiveCalorieProposal(
-        todayIso: String = LocalDate.now().toString(),
+        todayIso: String = LocalDate.now(clock).toString(),
     ) = withContext(Dispatchers.IO) {
-        preferencesDataStore.recordAdaptiveReviewDate(todayIso)
+        storageMutex.withLock {
+            preferencesDataStore.recordAdaptiveReviewDate(todayIso)
+        }
     }
 
     suspend fun recordRecommendationAccepted(
         foodKeysWithIdsAndNames: List<Triple<String, Long?, String>>,
     ) = withContext(Dispatchers.IO) {
-        val now = System.currentTimeMillis()
-        database.withTransaction {
-            for ((key, fid, name) in foodKeysWithIdsAndNames) {
-                val existing = nutraDao.findFoodFeedbackByKey(key)
-                val updated = if (existing != null) {
-                    existing.copy(
-                        foodId = fid ?: existing.foodId,
-                        foodName = name.ifBlank { existing.foodName },
-                        acceptedCount = existing.acceptedCount + 1,
-                        lastAcceptedMillis = now,
-                        updatedAtMillis = now,
-                    )
-                } else {
-                    FoodFeedbackEntity(
-                        foodKey = key,
-                        foodId = fid,
-                        foodName = name,
-                        status = FoodFeedbackStatus.NEUTRAL.name,
-                        acceptedCount = 1,
-                        dismissedCount = 0,
-                        lastSuggestedMillis = now,
-                        lastAcceptedMillis = now,
-                        updatedAtMillis = now,
-                    )
+        storageMutex.withLock {
+            val now = System.currentTimeMillis()
+            database.withTransaction {
+                for ((key, fid, name) in foodKeysWithIdsAndNames) {
+                    val existing = nutraDao.findFoodFeedbackByKey(key)
+                    val updated = if (existing != null) {
+                        existing.copy(
+                            foodId = fid ?: existing.foodId,
+                            foodName = name.ifBlank { existing.foodName },
+                            acceptedCount = existing.acceptedCount + 1,
+                            lastAcceptedMillis = now,
+                            updatedAtMillis = now,
+                        )
+                    } else {
+                        FoodFeedbackEntity(
+                            foodKey = key,
+                            foodId = fid,
+                            foodName = name,
+                            status = FoodFeedbackStatus.NEUTRAL.name,
+                            acceptedCount = 1,
+                            dismissedCount = 0,
+                            lastSuggestedMillis = now,
+                            lastAcceptedMillis = now,
+                            updatedAtMillis = now,
+                        )
+                    }
+                    nutraDao.upsertFoodFeedback(updated)
                 }
-                nutraDao.upsertFoodFeedback(updated)
             }
         }
     }
@@ -585,45 +603,71 @@ open class NutritionRepository @Inject constructor(
         foodName: String,
         disliked: Boolean,
     ) = withContext(Dispatchers.IO) {
-        val now = System.currentTimeMillis()
-        database.withTransaction {
-            val existing = nutraDao.findFoodFeedbackByKey(foodKey)
-            val nextStatus = if (disliked) FoodFeedbackStatus.DISLIKED.name else FoodFeedbackStatus.NEUTRAL.name
-            val updated = if (existing != null) {
-                existing.copy(
-                    foodId = foodId ?: existing.foodId,
-                    foodName = foodName.ifBlank { existing.foodName },
-                    status = nextStatus,
-                    dismissedCount = if (disliked) existing.dismissedCount + 1 else existing.dismissedCount,
-                    updatedAtMillis = now,
-                )
-            } else {
-                FoodFeedbackEntity(
-                    foodKey = foodKey,
-                    foodId = foodId,
-                    foodName = foodName,
-                    status = nextStatus,
-                    dismissedCount = if (disliked) 1 else 0,
-                    updatedAtMillis = now,
-                )
+        storageMutex.withLock {
+            val now = System.currentTimeMillis()
+            database.withTransaction {
+                val existing = nutraDao.findFoodFeedbackByKey(foodKey)
+                val nextStatus = if (disliked) FoodFeedbackStatus.DISLIKED.name else FoodFeedbackStatus.NEUTRAL.name
+                val updated = if (existing != null) {
+                    existing.copy(
+                        foodId = foodId ?: existing.foodId,
+                        foodName = foodName.ifBlank { existing.foodName },
+                        status = nextStatus,
+                        dismissedCount = if (disliked) existing.dismissedCount + 1 else existing.dismissedCount,
+                        updatedAtMillis = now,
+                    )
+                } else {
+                    FoodFeedbackEntity(
+                        foodKey = foodKey,
+                        foodId = foodId,
+                        foodName = foodName,
+                        status = nextStatus,
+                        dismissedCount = if (disliked) 1 else 0,
+                        updatedAtMillis = now,
+                    )
+                }
+                nutraDao.upsertFoodFeedback(updated)
             }
-            nutraDao.upsertFoodFeedback(updated)
         }
     }
 
     suspend fun saveMetabolismSnapshots(snapshots: List<MetabolismSnapshotRecord>) = withContext(Dispatchers.IO) {
         if (snapshots.isEmpty()) return@withContext
-        val latestIncoming = snapshots.maxByOrNull { it.dateIso } ?: return@withContext
-        val existingLatest = nutraDao.getLatestMetabolismSnapshot()
-        if (existingLatest != null &&
-            existingLatest.dateIso == latestIncoming.dateIso &&
-            existingLatest.qualityLevel == latestIncoming.qualityLevel &&
-            abs(existingLatest.estimatedTdeeKcal - latestIncoming.estimatedTdeeKcal) < 15 &&
-            abs(existingLatest.uncertaintyKcal - latestIncoming.uncertaintyKcal) < 10
-        ) {
-            return@withContext
+        storageMutex.withLock {
+            val latestIncoming = snapshots.maxByOrNull { it.dateIso } ?: return@withLock
+            val existingLatest = nutraDao.getLatestMetabolismSnapshot()
+            if (existingLatest != null &&
+                existingLatest.dateIso == latestIncoming.dateIso &&
+                existingLatest.qualityLevel == latestIncoming.qualityLevel &&
+                abs(existingLatest.estimatedTdeeKcal - latestIncoming.estimatedTdeeKcal) < 15 &&
+                abs(existingLatest.uncertaintyKcal - latestIncoming.uncertaintyKcal) < 10
+            ) {
+                return@withLock
+            }
+            nutraDao.upsertMetabolismSnapshots(snapshots.map { MetabolismSnapshotEntity.fromDomain(it) })
         }
-        nutraDao.upsertMetabolismSnapshots(snapshots.map { MetabolismSnapshotEntity.fromDomain(it) })
+    }
+
+    private fun resolveEffectiveGoalsForDate(
+        dateIso: String,
+        todayIso: String,
+        liveGoals: MacroGoals,
+        goalHistory: List<GoalHistoryEntry>,
+    ): MacroGoals {
+        if (dateIso >= todayIso) return liveGoals
+        return goalHistory
+            .asSequence()
+            .filter { it.effectiveDateIso <= dateIso }
+            .maxWithOrNull(compareBy<GoalHistoryEntry> { it.effectiveDateIso }.thenBy { it.timestampMillis })
+            ?.let { entry ->
+                MacroGoals(
+                    calories = entry.calories,
+                    proteinGrams = entry.proteinGrams,
+                    carbsGrams = entry.carbsGrams,
+                    fatGrams = entry.fatGrams,
+                    waterMl = entry.waterGoalMl,
+                )
+            } ?: liveGoals
     }
 
     fun observeDailySummary(dateIso: String): Flow<DailyNutritionSummary> {
@@ -653,24 +697,13 @@ open class NutritionRepository @Inject constructor(
             mealsFlow,
             waterMlFlow,
         ) { liveGoals, goalHistory, mealsByType, waterMl ->
-            val todayIso = LocalDate.now().toString()
-            val effectiveGoals = if (dateIso < todayIso) {
-                goalHistory
-                    .asSequence()
-                    .filter { it.effectiveDateIso <= dateIso }
-                    .maxWithOrNull(compareBy<GoalHistoryEntry> { it.effectiveDateIso }.thenBy { it.timestampMillis })
-                    ?.let { entry ->
-                        MacroGoals(
-                            calories = entry.calories,
-                            proteinGrams = entry.proteinGrams,
-                            carbsGrams = entry.carbsGrams,
-                            fatGrams = entry.fatGrams,
-                            waterMl = entry.waterGoalMl,
-                        )
-                    } ?: liveGoals
-            } else {
-                liveGoals
-            }
+            val todayIso = LocalDate.now(clock).toString()
+            val effectiveGoals = resolveEffectiveGoalsForDate(
+                dateIso = dateIso,
+                todayIso = todayIso,
+                liveGoals = liveGoals,
+                goalHistory = goalHistory,
+            )
             DailyNutritionSummary(
                 dateIso = dateIso,
                 goals = effectiveGoals,
@@ -715,9 +748,7 @@ open class NutritionRepository @Inject constructor(
             totalsByDateFlow,
             waterByDateFlow,
         ) { currentTargetCalories, goalHistory, totalsByDate, waterByDate ->
-            val sortedHistory = goalHistory.sortedWith(
-                compareBy<GoalHistoryEntry> { it.effectiveDateIso }.thenBy { it.timestampMillis },
-            )
+            val todayIso = LocalDate.now(clock).toString()
             val daysCount = (ChronoUnit.DAYS.between(startDate, endDate).toInt() + 1).coerceAtLeast(1)
             val points = ArrayList<DailyAnalyticsPoint>(daysCount)
             var cursor = startDate
@@ -725,9 +756,14 @@ open class NutritionRepository @Inject constructor(
             var effectiveHistoricalCalories: Int? = null
             while (!cursor.isAfter(endDate)) {
                 val iso = cursor.toString()
-                while (histIdx < sortedHistory.size && sortedHistory[histIdx].effectiveDateIso <= iso) {
-                    effectiveHistoricalCalories = sortedHistory[histIdx].calories
+                while (histIdx < goalHistory.size && goalHistory[histIdx].effectiveDateIso <= iso) {
+                    effectiveHistoricalCalories = goalHistory[histIdx].calories
                     histIdx++
+                }
+                val resolvedTargetCalories = if (iso < todayIso) {
+                    effectiveHistoricalCalories ?: currentTargetCalories
+                } else {
+                    currentTargetCalories
                 }
                 val acc = totalsByDate[iso]
                 val dayWater = waterByDate[iso] ?: 0
@@ -735,7 +771,7 @@ open class NutritionRepository @Inject constructor(
                     DailyAnalyticsPoint(
                         dateIso = iso,
                         calories = acc?.totalCalories ?: 0,
-                        targetCalories = effectiveHistoricalCalories ?: currentTargetCalories,
+                        targetCalories = resolvedTargetCalories,
                         proteinGrams = acc?.totalProtein?.toFloat() ?: 0f,
                         carbsGrams = acc?.totalCarbs?.toFloat() ?: 0f,
                         fatGrams = acc?.totalFat?.toFloat() ?: 0f,
@@ -762,16 +798,18 @@ open class NutritionRepository @Inject constructor(
         unitGrams: Float,
         multiplier: Float,
     ): MealLogItem = withContext(Dispatchers.IO) {
-        val item = buildMealLogItem(
-            dateIso = dateIso,
-            mealType = mealType,
-            food = food,
-            unitLabel = unitLabel,
-            unitGrams = unitGrams,
-            multiplier = multiplier,
-        )
-        val newId = nutraDao.insertMealLog(MealLogEntity.fromDomain(item))
-        item.copy(id = newId)
+        storageMutex.withLock {
+            val item = buildMealLogItem(
+                dateIso = dateIso,
+                mealType = mealType,
+                food = food,
+                unitLabel = unitLabel,
+                unitGrams = unitGrams,
+                multiplier = multiplier,
+            )
+            val newId = nutraDao.insertMealLog(MealLogEntity.fromDomain(item))
+            item.copy(id = newId)
+        }
     }
 
     suspend fun createCustomFoodAndLog(
@@ -851,81 +889,89 @@ open class NutritionRepository @Inject constructor(
         mealType: MealType,
         entries: List<ComboFoodEntry>,
     ) = withContext(Dispatchers.IO) {
-        val baseTime = System.currentTimeMillis()
-        val entities = entries.mapIndexed { idx, entry ->
-            MealLogEntity(
-                dateIso = dateIso,
-                mealType = mealType.name,
-                foodId = entry.foodId,
-                foodName = entry.foodName,
-                unitLabel = entry.unitLabel,
-                multiplier = entry.multiplier,
-                totalGrams = entry.totalGrams,
-                calories = entry.calories,
-                proteinGrams = entry.proteinGrams,
-                carbsGrams = entry.carbsGrams,
-                fatGrams = entry.fatGrams,
-                timestampMillis = baseTime + idx,
-                baseUnit = ServingUnitLabels.normalizedBaseUnit(entry.baseUnit),
-            )
+        storageMutex.withLock {
+            val baseTime = System.currentTimeMillis()
+            val entities = entries.mapIndexed { idx, entry ->
+                MealLogEntity(
+                    dateIso = dateIso,
+                    mealType = mealType.name,
+                    foodId = entry.foodId,
+                    foodName = entry.foodName,
+                    unitLabel = entry.unitLabel,
+                    multiplier = entry.multiplier,
+                    totalGrams = entry.totalGrams,
+                    calories = entry.calories,
+                    proteinGrams = entry.proteinGrams,
+                    carbsGrams = entry.carbsGrams,
+                    fatGrams = entry.fatGrams,
+                    timestampMillis = baseTime + idx,
+                    baseUnit = ServingUnitLabels.normalizedBaseUnit(entry.baseUnit),
+                )
+            }
+            nutraDao.insertMealLogs(entities)
         }
-        nutraDao.insertMealLogs(entities)
     }
 
     suspend fun restoreMealLogItem(item: MealLogItem) = withContext(Dispatchers.IO) {
-        nutraDao.insertMealLog(MealLogEntity.fromDomain(item))
+        storageMutex.withLock {
+            nutraDao.insertMealLog(MealLogEntity.fromDomain(item))
+        }
     }
 
     suspend fun updateMealLogMultiplier(
         logItem: MealLogItem,
         newMultiplier: Float,
     ) = withContext(Dispatchers.IO) {
-        val isRawUnitMode = ServingUnitLabels.isRawUnitLabel(logItem.unitLabel)
-        val finiteNewMult = if (newMultiplier.isFinite()) newMultiplier else logItem.multiplier.takeIf { it.isFinite() } ?: 1f
-        val safeNewMult = if (isRawUnitMode) {
-            finiteNewMult.coerceIn(1f, 3000f)
-        } else {
-            finiteNewMult.coerceIn(0.25f, 20f)
-        }
-        val safeOldMult = (if (logItem.multiplier.isFinite()) logItem.multiplier else 1f).coerceAtLeast(0.05f)
-        val sourceFood = logItem.foodId?.let { nutraDao.findFoodById(it)?.toDomain() }
+        storageMutex.withLock {
+            val isRawUnitMode = ServingUnitLabels.isRawUnitLabel(logItem.unitLabel)
+            val finiteNewMult = if (newMultiplier.isFinite()) newMultiplier else logItem.multiplier.takeIf { it.isFinite() } ?: 1f
+            val safeNewMult = if (isRawUnitMode) {
+                finiteNewMult.coerceIn(1f, 3000f)
+            } else {
+                finiteNewMult.coerceIn(0.25f, 20f)
+            }
+            val safeOldMult = (if (logItem.multiplier.isFinite()) logItem.multiplier else 1f).coerceAtLeast(0.05f)
+            val sourceFood = logItem.foodId?.let { nutraDao.findFoodById(it)?.toDomain() }
 
-        val updated = if (sourceFood != null) {
-            val newTotalGrams = if (isRawUnitMode) {
-                safeNewMult
+            val updated = if (sourceFood != null) {
+                val newTotalGrams = if (isRawUnitMode) {
+                    safeNewMult
+                } else {
+                    val unitGrams = (logItem.totalGrams / safeOldMult).coerceAtLeast(1f)
+                    (unitGrams * safeNewMult).coerceAtLeast(1f)
+                }
+                logItem.copy(
+                    multiplier = safeNewMult,
+                    totalGrams = newTotalGrams,
+                    calories = sourceFood.caloriesForGrams(newTotalGrams),
+                    proteinGrams = sourceFood.proteinForGrams(newTotalGrams),
+                    carbsGrams = sourceFood.carbsForGrams(newTotalGrams),
+                    fatGrams = sourceFood.fatForGrams(newTotalGrams),
+                )
             } else {
-                val unitGrams = (logItem.totalGrams / safeOldMult).coerceAtLeast(1f)
-                (unitGrams * safeNewMult).coerceAtLeast(1f)
+                val ratio = safeNewMult / safeOldMult
+                val newTotalGrams = if (isRawUnitMode) {
+                    safeNewMult
+                } else {
+                    (logItem.totalGrams * ratio).coerceAtLeast(1f)
+                }
+                logItem.copy(
+                    multiplier = safeNewMult,
+                    totalGrams = newTotalGrams,
+                    calories = (logItem.calories * ratio).roundToInt().coerceAtLeast(0),
+                    proteinGrams = ((logItem.proteinGrams * ratio) * 10f).roundToInt() / 10f,
+                    carbsGrams = ((logItem.carbsGrams * ratio) * 10f).roundToInt() / 10f,
+                    fatGrams = ((logItem.fatGrams * ratio) * 10f).roundToInt() / 10f,
+                )
             }
-            logItem.copy(
-                multiplier = safeNewMult,
-                totalGrams = newTotalGrams,
-                calories = sourceFood.caloriesForGrams(newTotalGrams),
-                proteinGrams = sourceFood.proteinForGrams(newTotalGrams),
-                carbsGrams = sourceFood.carbsForGrams(newTotalGrams),
-                fatGrams = sourceFood.fatForGrams(newTotalGrams),
-            )
-        } else {
-            val ratio = safeNewMult / safeOldMult
-            val newTotalGrams = if (isRawUnitMode) {
-                safeNewMult
-            } else {
-                (logItem.totalGrams * ratio).coerceAtLeast(1f)
-            }
-            logItem.copy(
-                multiplier = safeNewMult,
-                totalGrams = newTotalGrams,
-                calories = (logItem.calories * ratio).roundToInt().coerceAtLeast(0),
-                proteinGrams = ((logItem.proteinGrams * ratio) * 10f).roundToInt() / 10f,
-                carbsGrams = ((logItem.carbsGrams * ratio) * 10f).roundToInt() / 10f,
-                fatGrams = ((logItem.fatGrams * ratio) * 10f).roundToInt() / 10f,
-            )
+            nutraDao.updateMealLog(MealLogEntity.fromDomain(updated))
         }
-        nutraDao.updateMealLog(MealLogEntity.fromDomain(updated))
     }
 
     suspend fun deleteMealLog(logId: Long) = withContext(Dispatchers.IO) {
-        nutraDao.deleteMealLogById(logId)
+        storageMutex.withLock {
+            nutraDao.deleteMealLogById(logId)
+        }
     }
 
     suspend fun toggleFavoriteFood(foodId: Long, isFavorite: Boolean) = withContext(Dispatchers.IO) {
@@ -1068,6 +1114,7 @@ open class NutritionRepository @Inject constructor(
         val weightLogs: List<WeightLogEntity>,
         val goalHistory: List<GoalHistoryEntity>,
         val foodFeedback: List<FoodFeedbackEntity>,
+        val metabolismSnapshots: List<MetabolismSnapshotEntity>,
     )
 
     private suspend fun captureRoomSnapshot(): RoomBackupSnapshot = database.withTransaction {
@@ -1080,6 +1127,7 @@ open class NutritionRepository @Inject constructor(
             weightLogs = nutraDao.getAllWeightLogsSnapshot(),
             goalHistory = nutraDao.getAllGoalHistorySnapshot(),
             foodFeedback = nutraDao.getAllFoodFeedbackSnapshot(),
+            metabolismSnapshots = nutraDao.getAllMetabolismSnapshotsSnapshot(),
         )
     }
 
@@ -1112,6 +1160,10 @@ open class NutritionRepository @Inject constructor(
             nutraDao.deleteAllFoodFeedback()
             if (snapshot.foodFeedback.isNotEmpty()) {
                 nutraDao.upsertFoodFeedbackList(snapshot.foodFeedback)
+            }
+            nutraDao.deleteAllMetabolismSnapshots()
+            if (snapshot.metabolismSnapshots.isNotEmpty()) {
+                nutraDao.upsertMetabolismSnapshots(snapshot.metabolismSnapshots)
             }
         }
     }
@@ -1338,11 +1390,16 @@ open class NutritionRepository @Inject constructor(
                                     ?.id
                             } ?: nameToTargetId[normFoodName]
 
-                            val safeMultiplier = if (log.multiplier.isFinite()) log.multiplier.coerceAtLeast(0.1f) else 1f
-                            val safeGrams = if (log.totalGrams.isFinite()) log.totalGrams.coerceAtLeast(1f) else 100f
-                            val safeProtein = if (log.proteinGrams.isFinite()) log.proteinGrams.coerceAtLeast(0f) else 0f
-                            val safeCarbs = if (log.carbsGrams.isFinite()) log.carbsGrams.coerceAtLeast(0f) else 0f
-                            val safeFat = if (log.fatGrams.isFinite()) log.fatGrams.coerceAtLeast(0f) else 0f
+                            val isRawUnit = ServingUnitLabels.isRawUnitLabel(log.unitLabel)
+                            val safeMultiplier = if (log.multiplier.isFinite()) {
+                                if (isRawUnit) log.multiplier.coerceIn(1f, 10_000f) else log.multiplier.coerceIn(0.1f, 50f)
+                            } else {
+                                if (isRawUnit) 100f else 1f
+                            }
+                            val safeGrams = if (log.totalGrams.isFinite()) log.totalGrams.coerceIn(1f, 10_000f) else 100f
+                            val safeProtein = if (log.proteinGrams.isFinite()) log.proteinGrams.coerceIn(0f, 2_500f) else 0f
+                            val safeCarbs = if (log.carbsGrams.isFinite()) log.carbsGrams.coerceIn(0f, 2_500f) else 0f
+                            val safeFat = if (log.fatGrams.isFinite()) log.fatGrams.coerceIn(0f, 2_500f) else 0f
 
                             MealLogEntity.fromDomain(
                                 log.copy(
@@ -1350,7 +1407,7 @@ open class NutritionRepository @Inject constructor(
                                     foodId = mappedId,
                                     multiplier = safeMultiplier,
                                     totalGrams = safeGrams,
-                                    calories = log.calories.coerceAtLeast(0),
+                                    calories = log.calories.coerceIn(0, 25_000),
                                     proteinGrams = safeProtein,
                                     carbsGrams = safeCarbs,
                                     fatGrams = safeFat,
@@ -1423,19 +1480,26 @@ open class NutritionRepository @Inject constructor(
                 return@withLock AppResult.Error("Veritabanı geri yüklenirken hata oluştu; mevcut kayıtların korundu.", e)
             }
 
-            // Phase 2: Restore DataStore profile; if DataStore fails, rollback Room atomically
+            // Phase 2: Restore DataStore profile; if DataStore fails or coroutine is cancelled, rollback Room atomically under NonCancellable
             try {
                 preferencesDataStore.restoreProfile(payload.userProfile)
                 AppResult.Success(Unit)
             } catch (e: CancellationException) {
-                runCatching { rollbackRoomSnapshot(previousRoomSnapshot) }
+                withContext(NonCancellable) {
+                    runCatching { rollbackRoomSnapshot(previousRoomSnapshot) }
+                }
                 throw e
             } catch (e: Exception) {
-                runCatching { rollbackRoomSnapshot(previousRoomSnapshot) }
+                withContext(NonCancellable) {
+                    runCatching { rollbackRoomSnapshot(previousRoomSnapshot) }
+                }
                 AppResult.Error("Profil ayarları geri yüklenemedi; önceki tüm verilerin güvenle geri alındı.", e)
             }
         }
     }
+
+    private fun sanitizeOptionalNutrient(value: Float?, maxBound: Float): Float? =
+        value?.takeIf { it.isFinite() }?.coerceIn(0f, maxBound)
 
     private fun sanitizeImportedCustomFood(
         raw: FoodItem,
@@ -1452,6 +1516,28 @@ open class NutritionRepository @Inject constructor(
         fatPer100g = (if (raw.fatPer100g.isFinite()) raw.fatPer100g else 0f).coerceIn(0f, 100f),
         defaultUnitLabel = raw.defaultUnitLabel.trim().ifBlank { "1 Porsiyon" },
         defaultUnitGrams = (if (raw.defaultUnitGrams.isFinite()) raw.defaultUnitGrams else 100f).coerceIn(1f, 5000f),
+        alternateUnits = raw.alternateUnits
+            .asSequence()
+            .mapNotNull { unit ->
+                val cleanLabel = unit.label.trim()
+                if (cleanLabel.isEmpty() || !unit.grams.isFinite() || unit.grams <= 0f) {
+                    null
+                } else {
+                    ServingUnit(label = cleanLabel.take(40), grams = unit.grams.coerceIn(1f, 5000f))
+                }
+            }
+            .distinctBy { it.label.lowercase(java.util.Locale.ROOT) }
+            .take(12)
+            .toList(),
+        saturatedFatPer100g = sanitizeOptionalNutrient(raw.saturatedFatPer100g, 100f),
+        sugarPer100g = sanitizeOptionalNutrient(raw.sugarPer100g, 100f),
+        fiberPer100g = sanitizeOptionalNutrient(raw.fiberPer100g, 100f),
+        saltPer100g = sanitizeOptionalNutrient(raw.saltPer100g, 100f),
+        sodiumMgPer100g = sanitizeOptionalNutrient(raw.sodiumMgPer100g, 50_000f),
+        calciumMgPer100g = sanitizeOptionalNutrient(raw.calciumMgPer100g, 20_000f),
+        potassiumMgPer100g = sanitizeOptionalNutrient(raw.potassiumMgPer100g, 20_000f),
+        ironMgPer100g = sanitizeOptionalNutrient(raw.ironMgPer100g, 5_000f),
+        vitaminCMgPer100g = sanitizeOptionalNutrient(raw.vitaminCMgPer100g, 10_000f),
         isCustom = true,
         catalogCode = null,
         allergenVerified = false,

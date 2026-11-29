@@ -1,14 +1,12 @@
 package com.nutra.app.feature.profile
 
 import android.Manifest
-import android.app.NotificationManager
 import android.content.Context
-import android.content.Intent
-import android.content.pm.PackageManager
-import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -50,10 +48,10 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.app.NotificationManagerCompat
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.nutra.app.core.designsystem.NutraButton
 import com.nutra.app.core.designsystem.NutraButtonSize
 import com.nutra.app.core.designsystem.NutraButtonStyle
@@ -61,6 +59,7 @@ import com.nutra.app.core.designsystem.NutraCard
 import com.nutra.app.core.designsystem.NutraChip
 import com.nutra.app.core.designsystem.NutraContentMaxWidth
 import com.nutra.app.core.designsystem.NutraDialog
+import com.nutra.app.core.designsystem.NutraDisabledAlpha
 import com.nutra.app.core.designsystem.NutraDivider
 import com.nutra.app.core.designsystem.NutraDot
 import com.nutra.app.core.designsystem.NutraFormatters
@@ -95,37 +94,14 @@ private enum class NotificationAccessState {
     CHANNEL_MUTED,
 }
 
-private fun inspectNotificationAccess(context: Context): NotificationAccessState {
-    val granted = ContextCompat.checkSelfPermission(
-        context,
-        Manifest.permission.POST_NOTIFICATIONS,
-    ) == PackageManager.PERMISSION_GRANTED
-    if (!granted || !NotificationManagerCompat.from(context).areNotificationsEnabled()) {
-        return NotificationAccessState.PERMISSION_MISSING
-    }
-    val channel = context.getSystemService(NotificationManager::class.java)
-        ?.getNotificationChannel(WaterReminderScheduler.CHANNEL_ID)
-    return if (channel != null && channel.importance == NotificationManager.IMPORTANCE_NONE) {
-        NotificationAccessState.CHANNEL_MUTED
-    } else {
-        NotificationAccessState.ALLOWED
-    }
+private fun inspectNotificationAccess(scheduler: WaterReminderScheduler): NotificationAccessState = when {
+    scheduler.hasNotificationPermission() -> NotificationAccessState.ALLOWED
+    scheduler.isChannelMuted() -> NotificationAccessState.CHANNEL_MUTED
+    else -> NotificationAccessState.PERMISSION_MISSING
 }
 
-private fun openWaterNotificationSettings(context: Context, accessState: NotificationAccessState) {
-    val intent = if (accessState == NotificationAccessState.CHANNEL_MUTED) {
-        Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
-            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-            putExtra(Settings.EXTRA_CHANNEL_ID, WaterReminderScheduler.CHANNEL_ID)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-    } else {
-        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-    }
-    runCatching { context.startActivity(intent) }
+private fun openWaterNotificationSettings(context: Context, scheduler: WaterReminderScheduler) {
+    runCatching { context.startActivity(scheduler.buildNotificationSettingsIntent()) }
 }
 
 @Composable
@@ -136,7 +112,10 @@ fun WaterReminderScreen(
     onSettingsChange: (WaterReminderSettings) -> Unit,
 ) {
     val colors = NutraTheme.colors
+    val reducedMotion = NutraTheme.reducedMotion
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scheduler = remember(context) { WaterReminderScheduler(context.applicationContext) }
     val haptic = LocalHapticFeedback.current
 
     val sanitizedInitial = remember(initialSettings) {
@@ -156,7 +135,7 @@ fun WaterReminderScreen(
     }
     var stopWhenGoalReached by rememberSaveable { mutableStateOf(sanitizedInitial.stopWhenGoalReached) }
 
-    var accessState by remember { mutableStateOf(inspectNotificationAccess(context)) }
+    var accessState by remember { mutableStateOf(inspectNotificationAccess(scheduler)) }
     val hasNotificationPermission = accessState == NotificationAccessState.ALLOWED
     var permissionDeniedNotice by rememberSaveable { mutableStateOf(false) }
     var pendingEnableAfterPermission by rememberSaveable { mutableStateOf(false) }
@@ -165,12 +144,14 @@ fun WaterReminderScreen(
     var activeTimeField by remember { mutableStateOf<ReminderTimeField?>(null) }
     var liveNow by remember { mutableStateOf(LocalDateTime.now()) }
 
-    LaunchedEffect(enabled) {
+    LaunchedEffect(enabled, lifecycleOwner) {
         if (!enabled) return@LaunchedEffect
-        liveNow = LocalDateTime.now()
-        while (true) {
-            delay(30_000L)
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             liveNow = LocalDateTime.now()
+            while (true) {
+                delay(30_000L)
+                liveNow = LocalDateTime.now()
+            }
         }
     }
 
@@ -223,7 +204,7 @@ fun WaterReminderScreen(
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        val nextAccess = if (granted) inspectNotificationAccess(context) else NotificationAccessState.PERMISSION_MISSING
+        val nextAccess = if (granted) inspectNotificationAccess(scheduler) else NotificationAccessState.PERMISSION_MISSING
         accessState = nextAccess
         if (nextAccess == NotificationAccessState.ALLOWED) {
             permissionDeniedNotice = false
@@ -244,7 +225,7 @@ fun WaterReminderScreen(
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         liveNow = LocalDateTime.now()
         val prevAccess = accessState
-        val nextAccess = inspectNotificationAccess(context)
+        val nextAccess = inspectNotificationAccess(scheduler)
         accessState = nextAccess
         if (nextAccess == NotificationAccessState.ALLOWED) {
             permissionDeniedNotice = false
@@ -268,7 +249,7 @@ fun WaterReminderScreen(
             }
             return
         }
-        val currentAccess = inspectNotificationAccess(context)
+        val currentAccess = inspectNotificationAccess(scheduler)
         accessState = currentAccess
         when (currentAccess) {
             NotificationAccessState.ALLOWED -> {
@@ -295,7 +276,7 @@ fun WaterReminderScreen(
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val defaultTopPadding = statusBarTop + NutraStickySubScreenHeaderTopReservedPadding
     var measuredHeaderHeight by remember { mutableStateOf(defaultTopPadding) }
-    val secondaryAlpha = if (enabled) 1f else 0.55f
+    val sectionTitleAlpha = if (enabled) 1f else NutraDisabledAlpha
 
     Box(
         modifier = Modifier
@@ -362,8 +343,8 @@ fun WaterReminderScreen(
 
                 AnimatedVisibility(
                     visible = !hasNotificationPermission && (permissionDeniedNotice || enabled),
-                    enter = expandVertically(tween(180)) + fadeIn(tween(160)),
-                    exit = shrinkVertically(tween(160)) + fadeOut(tween(120)),
+                    enter = if (reducedMotion) EnterTransition.None else expandVertically(tween(180)) + fadeIn(tween(160)),
+                    exit = if (reducedMotion) ExitTransition.None else shrinkVertically(tween(160)) + fadeOut(tween(120)),
                 ) {
                     val isChannelMuted = accessState == NotificationAccessState.CHANNEL_MUTED
                     NutraCard {
@@ -393,7 +374,7 @@ fun WaterReminderScreen(
                             }
                             NutraButton(
                                 text = "Ayarları aç",
-                                onClick = { openWaterNotificationSettings(context, accessState) },
+                                onClick = { openWaterNotificationSettings(context, scheduler) },
                                 style = NutraButtonStyle.Secondary,
                                 size = NutraButtonSize.Small,
                             )
@@ -404,10 +385,12 @@ fun WaterReminderScreen(
 
             // 2. Period selection & custom interval
             Column(
-                modifier = Modifier.graphicsLayer { alpha = secondaryAlpha },
                 verticalArrangement = Arrangement.spacedBy(NutraTheme.spacing.md),
             ) {
-                NutraSectionHeader(title = "Hatırlatma periyodu")
+                NutraSectionHeader(
+                    title = "Hatırlatma periyodu",
+                    modifier = Modifier.graphicsLayer { alpha = sectionTitleAlpha },
+                )
 
                 NutraCard(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
@@ -418,6 +401,7 @@ fun WaterReminderScreen(
                             NutraChip(
                                 text = WaterReminderScheduleCalculator.formatInterval(preset),
                                 selected = !isCustomMode && intervalMinutes == preset,
+                                enabled = enabled,
                                 onClick = {
                                     isCustomMode = false
                                     if (intervalMinutes != preset) {
@@ -439,6 +423,7 @@ fun WaterReminderScreen(
                             NutraChip(
                                 text = WaterReminderScheduleCalculator.formatInterval(preset),
                                 selected = !isCustomMode && intervalMinutes == preset,
+                                enabled = enabled,
                                 onClick = {
                                     isCustomMode = false
                                     if (intervalMinutes != preset) {
@@ -453,6 +438,7 @@ fun WaterReminderScreen(
                         NutraChip(
                             text = "Özel",
                             selected = isCustomMode,
+                            enabled = enabled,
                             onClick = { isCustomMode = true },
                             role = Role.RadioButton,
                             modifier = Modifier.weight(1f),
@@ -461,8 +447,8 @@ fun WaterReminderScreen(
 
                     AnimatedVisibility(
                         visible = isCustomMode,
-                        enter = expandVertically(tween(200)) + fadeIn(tween(180)),
-                        exit = shrinkVertically(tween(160)) + fadeOut(tween(120)),
+                        enter = if (reducedMotion) EnterTransition.None else expandVertically(tween(200)) + fadeIn(tween(180)),
+                        exit = if (reducedMotion) ExitTransition.None else shrinkVertically(tween(160)) + fadeOut(tween(120)),
                     ) {
                         Column(
                             modifier = Modifier.padding(top = 4.dp),
@@ -473,6 +459,7 @@ fun WaterReminderScreen(
                                 label = "Özel periyot",
                                 supportingText = "10 – 360 dk arası",
                                 valueText = WaterReminderScheduleCalculator.formatInterval(intervalMinutes),
+                                enabled = enabled,
                                 onDecrement = {
                                     val next = (intervalMinutes - WaterReminderBounds.CUSTOM_STEP_MINUTES)
                                         .coerceIn(
@@ -505,16 +492,19 @@ fun WaterReminderScreen(
 
             // 3. Active hours & smart stop toggle
             Column(
-                modifier = Modifier.graphicsLayer { alpha = secondaryAlpha },
                 verticalArrangement = Arrangement.spacedBy(NutraTheme.spacing.md),
             ) {
-                NutraSectionHeader(title = "Aktif saatler")
+                NutraSectionHeader(
+                    title = "Aktif saatler",
+                    modifier = Modifier.graphicsLayer { alpha = sectionTitleAlpha },
+                )
 
                 NutraCard(contentPadding = PaddingValues(horizontal = NutraTheme.spacing.card, vertical = NutraTheme.spacing.lg)) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         NutraMetricStepperRow(
                             label = "Başlangıç",
                             valueText = WaterReminderScheduleCalculator.formatClockFromMinutes(startTotalMinutes),
+                            enabled = enabled,
                             onDecrement = {
                                 val next = (startTotalMinutes - WaterReminderBounds.TIME_STEP_MINUTES)
                                     .coerceAtLeast(WaterReminderBounds.MIN_START_TOTAL_MINUTES)
@@ -542,6 +532,7 @@ fun WaterReminderScreen(
                         NutraMetricStepperRow(
                             label = "Bitiş",
                             valueText = WaterReminderScheduleCalculator.formatClockFromMinutes(endTotalMinutes),
+                            enabled = enabled,
                             onDecrement = {
                                 val minEnd = (startTotalMinutes + WaterReminderBounds.MIN_WINDOW_SPAN_MINUTES)
                                     .coerceAtLeast(WaterReminderBounds.MIN_END_TOTAL_MINUTES)
@@ -572,6 +563,7 @@ fun WaterReminderScreen(
                                 .clip(NutraTheme.shapes.sm)
                                 .toggleable(
                                     value = stopWhenGoalReached,
+                                    enabled = enabled,
                                     role = Role.Switch,
                                     onValueChange = { next ->
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -588,7 +580,8 @@ fun WaterReminderScreen(
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .padding(end = 12.dp),
+                                    .padding(end = 12.dp)
+                                    .graphicsLayer { alpha = sectionTitleAlpha },
                                 verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
                                 Text(
@@ -605,6 +598,7 @@ fun WaterReminderScreen(
                             NutraSwitch(
                                 checked = stopWhenGoalReached,
                                 onCheckedChange = null,
+                                enabled = enabled,
                             )
                         }
                     }
@@ -613,8 +607,8 @@ fun WaterReminderScreen(
                 // Subtle live schedule preview when enabled (ticks every 30s)
                 AnimatedVisibility(
                     visible = enabled,
-                    enter = expandVertically(tween(180)) + fadeIn(tween(160)),
-                    exit = shrinkVertically(tween(160)) + fadeOut(tween(120)),
+                    enter = if (reducedMotion) EnterTransition.None else expandVertically(tween(180)) + fadeIn(tween(160)),
+                    exit = if (reducedMotion) ExitTransition.None else shrinkVertically(tween(160)) + fadeOut(tween(120)),
                 ) {
                     val dailyCount = remember(draftSettings) {
                         WaterReminderScheduleCalculator.estimateDailyReminderCount(draftSettings)

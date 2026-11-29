@@ -468,20 +468,20 @@ data class MealSummary(
     val totalFat: Float
 
     init {
-        var cal = 0
+        var cal = 0L
         var p = 0.0
         var c = 0.0
         var f = 0.0
         for (item in items) {
-            cal += item.calories
-            p += item.proteinGrams
-            c += item.carbsGrams
-            f += item.fatGrams
+            cal += item.calories.coerceAtLeast(0)
+            if (item.proteinGrams.isFinite() && item.proteinGrams > 0f) p += item.proteinGrams
+            if (item.carbsGrams.isFinite() && item.carbsGrams > 0f) c += item.carbsGrams
+            if (item.fatGrams.isFinite() && item.fatGrams > 0f) f += item.fatGrams
         }
-        totalCalories = cal
-        totalProtein = p.toFloat()
-        totalCarbs = c.toFloat()
-        totalFat = f.toFloat()
+        totalCalories = cal.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        totalProtein = if (p.isFinite()) p.toFloat() else 0f
+        totalCarbs = if (c.isFinite()) c.toFloat() else 0f
+        totalFat = if (f.isFinite()) f.toFloat() else 0f
     }
 }
 
@@ -498,20 +498,20 @@ data class DailyNutritionSummary(
     val consumedFat: Float
 
     init {
-        var cal = 0
+        var cal = 0L
         var p = 0.0
         var c = 0.0
         var f = 0.0
         for (meal in meals) {
-            cal += meal.totalCalories
-            p += meal.totalProtein
-            c += meal.totalCarbs
-            f += meal.totalFat
+            cal += meal.totalCalories.coerceAtLeast(0)
+            if (meal.totalProtein.isFinite() && meal.totalProtein > 0f) p += meal.totalProtein
+            if (meal.totalCarbs.isFinite() && meal.totalCarbs > 0f) c += meal.totalCarbs
+            if (meal.totalFat.isFinite() && meal.totalFat > 0f) f += meal.totalFat
         }
-        consumedCalories = cal
-        consumedProtein = p.toFloat()
-        consumedCarbs = c.toFloat()
-        consumedFat = f.toFloat()
+        consumedCalories = cal.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        consumedProtein = if (p.isFinite()) p.toFloat() else 0f
+        consumedCarbs = if (c.isFinite()) c.toFloat() else 0f
+        consumedFat = if (f.isFinite()) f.toFloat() else 0f
     }
 }
 
@@ -545,20 +545,20 @@ data class SmartComboSuggestion(
     val itemsPreview: String
 
     init {
-        var cal = 0
+        var cal = 0L
         var p = 0.0
         var c = 0.0
         var f = 0.0
         for (item in items) {
-            cal += item.calories
-            p += item.proteinGrams
-            c += item.carbsGrams
-            f += item.fatGrams
+            cal += item.calories.coerceAtLeast(0)
+            if (item.proteinGrams.isFinite() && item.proteinGrams > 0f) p += item.proteinGrams
+            if (item.carbsGrams.isFinite() && item.carbsGrams > 0f) c += item.carbsGrams
+            if (item.fatGrams.isFinite() && item.fatGrams > 0f) f += item.fatGrams
         }
-        totalCalories = cal
-        totalProtein = p.toFloat()
-        totalCarbs = c.toFloat()
-        totalFat = f.toFloat()
+        totalCalories = cal.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        totalProtein = if (p.isFinite()) p.toFloat() else 0f
+        totalCarbs = if (c.isFinite()) c.toFloat() else 0f
+        totalFat = if (f.isFinite()) f.toFloat() else 0f
         itemsPreview = items.joinToString(" · ") { it.foodName }
     }
 }

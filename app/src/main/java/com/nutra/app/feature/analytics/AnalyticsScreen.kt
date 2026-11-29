@@ -1,6 +1,7 @@
 package com.nutra.app.feature.analytics
 
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -33,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextOverflow
@@ -88,16 +90,21 @@ fun AnalyticsScreen(
     val onRevealWaterRange = remember { { range: AnalyticsRangeOption -> lastAnimatedWaterRange = range } }
     val snackbarTimeoutMs = rememberAccessibleSnackbarTimeout(baseTimeoutMillis = 3000L, hasAction = false)
 
+    val reducedMotion = NutraTheme.reducedMotion
     LaunchedEffect(scrollToTopTrigger) {
         if (scrollToTopTrigger > 0) {
-            listState.animateScrollToItem(0)
+            if (reducedMotion) {
+                listState.scrollToItem(0)
+            } else {
+                listState.animateScrollToItem(0)
+            }
         }
     }
 
     LaunchedEffect(uiState.feedbackEventId, uiState.feedbackMessage) {
         if (uiState.feedbackMessage != null) {
             delay(snackbarTimeoutMs)
-            viewModel.clearFeedback()
+            viewModel.clearFeedback(AnalyticsFeedbackScope.ANALYTICS_ROOT, uiState.feedbackEventId)
         }
     }
 
@@ -108,7 +115,7 @@ fun AnalyticsScreen(
     ) {
         Crossfade(
             targetState = uiState.isLoading,
-            animationSpec = tween(160),
+            animationSpec = if (reducedMotion) snap() else tween(160),
             label = "AnalyticsLoadingCrossfade",
         ) { isLoading ->
             if (isLoading) {
@@ -133,7 +140,7 @@ fun AnalyticsScreen(
                         ),
                         verticalArrangement = Arrangement.spacedBy(20.dp),
                     ) {
-                        item(key = "header") {
+                        item(key = "header", contentType = "range_selector") {
                             NutraSegmentedControl(
                                 items = remember { AnalyticsRangeOption.entries.toImmutableList() },
                                 selectedItem = uiState.selectedRange,
@@ -142,7 +149,7 @@ fun AnalyticsScreen(
                             )
                         }
 
-                        item(key = "calorie_chart") {
+                        item(key = "calorie_chart", contentType = "calorie_chart") {
                             val immutableDailyPoints = remember(uiState.dailyPoints) { uiState.dailyPoints.toImmutableList() }
                             HapticScrubbingCalorieChartCard(
                                 points = immutableDailyPoints,
@@ -158,7 +165,7 @@ fun AnalyticsScreen(
                             )
                         }
 
-                        item(key = "macro_split") {
+                        item(key = "macro_split", contentType = "macro_split") {
                             MacroSplitComparisonCard(
                                 averageProteinGrams = uiState.averageProteinGrams,
                                 averageCarbsGrams = uiState.averageCarbsGrams,
@@ -169,17 +176,25 @@ fun AnalyticsScreen(
 
                         val analysis = metabolismAnalysis
                         if (analysis != null) {
-                            item(key = "adaptive_metabolism") {
+                            item(key = "adaptive_metabolism", contentType = "adaptive_metabolism") {
+                                val onApprove = remember(viewModel) {
+                                    { proposal: com.nutra.app.domain.metabolism.CalorieTargetProposal ->
+                                        viewModel.approveCalorieProposal(proposal, AnalyticsFeedbackScope.ANALYTICS_ROOT)
+                                    }
+                                }
+                                val onDismiss = remember(viewModel) {
+                                    { viewModel.dismissCalorieProposal(AnalyticsFeedbackScope.ANALYTICS_ROOT) }
+                                }
                                 MetabolismSummaryCard(
                                     analysis = analysis,
                                     onOpenDetail = onOpenMetabolismDetail,
-                                    onApproveProposal = viewModel::approveCalorieProposal,
-                                    onDismissProposal = viewModel::dismissCalorieProposal,
+                                    onApproveProposal = onApprove,
+                                    onDismissProposal = onDismiss,
                                 )
                             }
                         }
 
-                        item(key = "weight_trend") {
+                        item(key = "weight_trend", contentType = "weight_trend") {
                             val immutableWeightPoints = remember(uiState.weightTrendPoints) { uiState.weightTrendPoints.toImmutableList() }
                             WeightTrendBezierCard(
                                 points = immutableWeightPoints,
@@ -194,7 +209,7 @@ fun AnalyticsScreen(
                             )
                         }
 
-                        item(key = "water_chart") {
+                        item(key = "water_chart", contentType = "water_chart") {
                             val immutableDailyPoints = remember(uiState.dailyPoints) { uiState.dailyPoints.toImmutableList() }
                             HapticScrubbingWaterChartCard(
                                 points = immutableDailyPoints,
@@ -369,6 +384,7 @@ private fun MacroSplitComparisonCard(
             }
         }
 
+        val labelWidth = (50f * LocalDensity.current.fontScale.coerceIn(1f, 1.8f)).dp
         // Actual vs Target stacked bars with inline labels
         Column(
             modifier = Modifier
@@ -385,8 +401,9 @@ private fun MacroSplitComparisonCard(
                     text = "Alınan",
                     style = NutraTheme.typography.caption,
                     color = colors.textSecondary,
-                    modifier = Modifier.width(46.dp),
+                    modifier = Modifier.width(labelWidth),
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 NutraStackedRatioBar(
                     proteinRatio = actualP,
@@ -408,8 +425,9 @@ private fun MacroSplitComparisonCard(
                     text = "Hedef",
                     style = NutraTheme.typography.caption,
                     color = colors.textTertiary,
-                    modifier = Modifier.width(46.dp),
+                    modifier = Modifier.width(labelWidth),
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 NutraStackedRatioBar(
                     proteinRatio = targetP,

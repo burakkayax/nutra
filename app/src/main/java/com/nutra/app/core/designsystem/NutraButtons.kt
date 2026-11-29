@@ -3,8 +3,10 @@ package com.nutra.app.core.designsystem
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.InteractionSource
@@ -56,7 +58,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
-enum class NutraButtonStyle { Primary, Secondary, Destructive }
+enum class NutraButtonStyle { Primary, Secondary, Surface, Destructive }
 
 enum class NutraButtonSize(val height: Dp, val horizontalPadding: Dp, val iconSize: Dp) {
     Large(56.dp, 24.dp, 20.dp),
@@ -82,10 +84,16 @@ fun NutraButton(
     val (enabledContainer, enabledContent) = when (style) {
         NutraButtonStyle.Primary -> colors.ink to colors.onInk
         NutraButtonStyle.Secondary -> colors.surfaceMuted to colors.textPrimary
+        NutraButtonStyle.Surface -> colors.surface to colors.textPrimary
         NutraButtonStyle.Destructive -> colors.dangerSoft to colors.dangerText
     }
     val container = if (enabled || loading) enabledContainer else colors.surfaceMuted
     val content = if (enabled || loading) enabledContent else colors.textTertiary
+    val borderStroke = if (style == NutraButtonStyle.Surface) {
+        BorderStroke(1.dp, if (colors.isDark) colors.controlBorder.copy(alpha = 0.6f) else colors.divider)
+    } else {
+        null
+    }
     val isActive = enabled && !loading
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
@@ -111,6 +119,7 @@ fun NutraButton(
         shape = NutraTheme.shapes.pill,
         color = container,
         contentColor = content,
+        border = borderStroke,
     ) {
         Box(
             modifier = Modifier
@@ -160,6 +169,8 @@ fun NutraIconButton(
     iconSize: Dp = 20.dp,
     containerColor: Color = NutraTheme.colors.surfaceMuted,
     contentColor: Color = NutraTheme.colors.textPrimary,
+    borderColor: Color? = null,
+    expandTouchTarget: Boolean = true,
     enabled: Boolean = true,
     hapticFeedback: HapticFeedbackType? = HapticFeedbackType.TextHandleMove,
 ) {
@@ -173,16 +184,17 @@ fun NutraIconButton(
     )
     Box(
         modifier = modifier
-            .minimumInteractiveComponentSize()
+            .then(if (expandTouchTarget) Modifier.minimumInteractiveComponentSize() else Modifier)
             .size(size)
             .graphicsLayer {
-                alpha = if (enabled) 1f else 0.35f
+                alpha = if (enabled) 1f else NutraDisabledAlpha
                 val s = pressScaleState.value
                 scaleX = s
                 scaleY = s
             }
             .clip(CircleShape)
             .background(containerColor)
+            .then(if (borderColor != null) Modifier.border(1.dp, borderColor, CircleShape) else Modifier)
             .clickable(
                 interactionSource = interactionSource,
                 indication = LocalIndication.current,
@@ -210,6 +222,7 @@ fun NutraChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     leadingIcon: ImageVector? = null,
+    enabled: Boolean = true,
     role: Role = Role.Checkbox,
 ) {
     val haptic = LocalHapticFeedback.current
@@ -228,9 +241,10 @@ fun NutraChip(
         modifier = modifier
             .minimumInteractiveComponentSize()
             .heightIn(min = 44.dp)
+            .graphicsLayer { alpha = if (enabled) 1f else NutraDisabledAlpha }
             .clip(NutraTheme.shapes.pill)
             .drawBehind { drawRect(bgState.value) }
-            .selectable(selected = selected, role = role) {
+            .selectable(selected = selected, enabled = enabled, role = role) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }

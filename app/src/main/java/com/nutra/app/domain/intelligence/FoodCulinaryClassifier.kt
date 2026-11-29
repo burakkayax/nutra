@@ -94,16 +94,17 @@ class FoodCulinaryClassifier @Inject constructor(
                 AllergenTag.DAIRY in allergens || AllergenTag.EGG in allergens || df.containsHoney
         } else {
             // Heuristic fallback for unverified custom/legacy items: inspect ONLY food.name (never category/subtitle!)
+            val hasExplicitRedMeatWord = containsAnyToken(normName, EXPLICIT_RED_MEAT_TOKENS) ||
+                containsAnyToken(paddedName, EXPLICIT_RED_MEAT_WORD_TOKENS)
             val isExplicitlyMeatFree = containsAnyToken(normName, PLANT_PROTEIN_TOKENS) ||
                 normName.contains("mercimek kofte") ||
-                normName.contains("cig kofte") ||
+                (normName.contains("cig kofte") && !hasExplicitRedMeatWord) ||
                 normName.contains("patates kofte") ||
                 normName.contains("ispanakli kofte") ||
                 normName.contains("koftelik")
 
             containsFish = containsAnyToken(normName, FISH_TOKENS) || containsAnyToken(paddedName, FISH_WORD_TOKENS)
             containsPoultry = !isExplicitlyMeatFree && containsAnyToken(normName, POULTRY_TOKENS)
-            val hasExplicitRedMeatWord = containsAnyToken(normName, EXPLICIT_RED_MEAT_TOKENS)
             val hasGenericMeatDishWord = containsAnyToken(normName, GENERIC_MEAT_DISH_TOKENS)
             containsRedMeat = !isExplicitlyMeatFree && (
                 hasExplicitRedMeatWord ||
@@ -119,12 +120,14 @@ class FoodCulinaryClassifier @Inject constructor(
         }
 
         val isFastFood = containsAnyToken(normName, FAST_FOOD_TOKENS)
+        val isPackagedSnack = containsAnyToken(normName, PACKAGED_SNACK_TOKENS) ||
+            containsAnyToken(paddedName, PACKAGED_SNACK_WORD_TOKENS)
         val isTurkishHomeCooked = food.brand == null && !isFastFood && (
             food.category == FoodCategory.HOME_COOKED ||
                 food.category == FoodCategory.SOUP ||
                 food.category == FoodCategory.SALAD_MEZE ||
                 (food.category == FoodCategory.MEAT_POULTRY && edibility == EdibilityStatus.READY_TO_EAT) ||
-                (food.category == FoodCategory.BREAKFAST && role != MealRole.SNACK_SWEET && !containsAnyToken(normName, PACKAGED_SNACK_TOKENS))
+                (food.category == FoodCategory.BREAKFAST && role != MealRole.SNACK_SWEET && !isPackagedSnack)
             )
 
         val isWholeFood = food.brand == null &&
@@ -134,8 +137,8 @@ class FoodCulinaryClassifier @Inject constructor(
             !containsAnyToken(normName, PROCESSED_MEAT_TOKENS)
 
         val effectiveSodium = food.sodiumMgPer100g ?: food.saltPer100g?.let { it * 393.4f }
-
         val portionConstraint = computePortionConstraint(food, role, normName, paddedName)
+        val subRole = resolveCulinarySubRole(food, role, normName, paddedName)
 
         return ClassifiedFood(
             food = food,
@@ -151,6 +154,7 @@ class FoodCulinaryClassifier @Inject constructor(
             isWholeFood = isWholeFood,
             portionConstraint = portionConstraint,
             effectiveSodiumMgPer100g = effectiveSodium,
+            subRole = subRole,
         )
     }
 
@@ -196,11 +200,15 @@ class FoodCulinaryClassifier @Inject constructor(
                 return EdibilityStatus.COOKING_INGREDIENT_ONLY
             }
         }
-        // Raw meat/fish/poultry, frozen raw seafood, or minced raw meat
+        // Raw meat/fish/poultry, frozen raw seafood, or raw minced meat (word-bounded so "ciğer"/"kıymalı" stay edible)
         if (food.category == FoodCategory.MEAT_POULTRY) {
-            if (prep.contains("cig") || prep.contains("dondurulmus") || normName.contains("cig") || normName.contains("kiyma")) {
+            val isRawMincedMeat = paddedName.contains(" kiyma ") && !containsAnyToken(normName, COOKED_MEAT_HINT_TOKENS)
+            if (prep.contains("cig") || prep.contains("dondurulmus") || paddedName.contains(" cig ") || isRawMincedMeat) {
                 return EdibilityStatus.COOKING_INGREDIENT_ONLY
             }
+        }
+        if (food.category == FoodCategory.HOME_COOKED && (prep.contains("dondurulmus") || prep.contains("cig"))) {
+            return EdibilityStatus.COOKING_INGREDIENT_ONLY
         }
         // Raw whole eggs (uncooked) should not be suggested as ready-to-eat
         if (food.category == FoodCategory.BREAKFAST && prep.contains("cig")) {
@@ -247,7 +255,7 @@ class FoodCulinaryClassifier @Inject constructor(
     private fun resolveMealRole(food: FoodItem, normName: String, paddedName: String): MealRole {
         if (food.category == FoodCategory.SOUP || normName.contains("corba")) return MealRole.SOUP
 
-        if (containsAnyToken(normName, DAIRY_ROLE_TOKENS)) {
+        if (containsAnyToken(normName, DAIRY_ROLE_TOKENS) || containsAnyToken(paddedName, DAIRY_ROLE_WORD_TOKENS)) {
             return MealRole.DAIRY_PROBIOTIC
         }
 
@@ -265,6 +273,7 @@ class FoodCulinaryClassifier @Inject constructor(
 
         if (food.category == FoodCategory.HOME_COOKED) {
             return when {
+                containsAnyToken(normName, PASTRY_MAIN_TOKENS) -> MealRole.MAIN_COMPOSITE_DISH
                 containsAnyToken(normName, CARB_SIDE_DISH_TOKENS) -> MealRole.CARB_BASE
                 containsAnyToken(normName, LIGHT_VEG_DISH_TOKENS) -> MealRole.VEG_SALAD_SIDE
                 food.proteinPer100g >= 11f && food.carbsPer100g <= 12f -> MealRole.MAIN_PROTEIN
@@ -325,6 +334,44 @@ class FoodCulinaryClassifier @Inject constructor(
         }
     }
 
+    private fun resolveCulinarySubRole(
+        food: FoodItem,
+        role: MealRole,
+        normName: String,
+        paddedName: String,
+    ): CulinarySubRole = when (role) {
+        MealRole.VEG_SALAD_SIDE -> when {
+            food.category == FoodCategory.HOME_COOKED ||
+                containsAnyToken(normName, COOKED_VEG_DISH_HINT_TOKENS) -> CulinarySubRole.COOKED_VEG_DISH
+            food.category == FoodCategory.SALAD_MEZE &&
+                containsAnyToken(normName, NON_BREAKFAST_SALAD_MEZE_TOKENS) -> CulinarySubRole.MEZE_DIP
+            food.category == FoodCategory.VEGETABLES &&
+                !isRawEdibleSaladVegetable(normName) -> CulinarySubRole.COOKED_VEG_DISH
+            else -> CulinarySubRole.FRESH_SALAD_VEG
+        }
+        MealRole.DAIRY_PROBIOTIC -> when {
+            normName.contains("peynir") || normName.contains("kasar") || normName.contains("ezine") ||
+                paddedName.contains(" lor ") || normName.contains("labne") ||
+                normName.contains("tulum") || normName.contains("hellim") -> CulinarySubRole.CHEESE
+            normName.contains("ayran") || normName.contains("cacik") || normName.contains("haydari") ->
+                CulinarySubRole.SAVORY_DAIRY
+            normName.contains("yogurt") || normName.contains("kefir") || normName.contains("sut") ->
+                CulinarySubRole.YOGURT_MILK
+            else -> CulinarySubRole.GENERAL
+        }
+        MealRole.CARB_BASE -> when {
+            containsAnyToken(normName, OAT_CEREAL_TOKENS) -> CulinarySubRole.OAT_CEREAL
+            normName.contains("ekmek") || normName.contains("simit") || normName.contains("lavas") ->
+                CulinarySubRole.BREAD
+            else -> CulinarySubRole.GENERAL
+        }
+        MealRole.MAIN_PROTEIN -> when {
+            containsAnyToken(normName, EGG_MAIN_TOKENS) -> CulinarySubRole.EGG_MAIN
+            else -> CulinarySubRole.GENERAL
+        }
+        else -> CulinarySubRole.GENERAL
+    }
+
     private fun detectAllergensFromNameOnly(
         normName: String,
         paddedName: String,
@@ -336,14 +383,23 @@ class FoodCulinaryClassifier @Inject constructor(
         for (pm in PLANT_MILK_TOKENS) {
             dairySearchText = dairySearchText.replace(pm, "")
         }
-        if (containsAnyToken(dairySearchText, DAIRY_ALLERGEN_TOKENS)) {
+        val paddedDairySearch = " $dairySearchText "
+        if (containsAnyToken(dairySearchText, DAIRY_ALLERGEN_TOKENS) ||
+            containsAnyToken(paddedDairySearch, DAIRY_ALLERGEN_WORD_TOKENS)
+        ) {
             set.add(AllergenTag.DAIRY)
         }
         val isGlutenFree = normName.contains("glutensiz")
-        if (!isGlutenFree && containsAnyToken(normName, GLUTEN_ALLERGEN_TOKENS)) {
+        if (!isGlutenFree && (
+                containsAnyToken(normName, GLUTEN_ALLERGEN_TOKENS) ||
+                    containsAnyToken(paddedName, GLUTEN_ALLERGEN_WORD_TOKENS)
+                )
+        ) {
             set.add(AllergenTag.GLUTEN)
         }
-        if (containsAnyToken(normName, EGG_ALLERGEN_TOKENS) && !normName.contains("yumurtasiz")) {
+        if ((containsAnyToken(normName, EGG_ALLERGEN_TOKENS) || containsAnyToken(paddedName, EGG_ALLERGEN_WORD_TOKENS)) &&
+            !normName.contains("yumurtasiz")
+        ) {
             set.add(AllergenTag.EGG)
         }
         if (containsFish) {
@@ -382,7 +438,7 @@ class FoodCulinaryClassifier @Inject constructor(
         val defaultG = (if (food.defaultUnitGrams.isFinite()) food.defaultUnitGrams else 100f).coerceAtLeast(10f)
         val isProteinPowder = food.proteinPer100g >= 55f && !food.isLiquid
         val isPuddingOrCup = normName.contains("puding") || normName.contains("sutlac") || normName.contains("muhallebi") || normName.contains("kazandibi")
-        val isCheese = normName.contains("peynir") || normName.contains("kasar") || normName.contains("ezine") || normName.contains("lor")
+        val isCheese = normName.contains("peynir") || normName.contains("kasar") || normName.contains("ezine") || paddedName.contains(" lor ")
         val isBread = normName.contains("ekmek") || normName.contains("lavas") || normName.contains("simit")
         val isOat = normName.contains("yulaf") || normName.contains("musli") || normName.contains("granola")
         val isEgg = normName.contains("yumurta") && !normName.contains("menemen")
@@ -500,10 +556,16 @@ class FoodCulinaryClassifier @Inject constructor(
             "bulyon", "nisasta", "kabartma", "toz seker", "esmer seker",
             "sirke", "nar eksisi", "ketcap", "mayonez", "hardal", "salca", "bugday unu",
             "misir unu", "tam bugday unu", "galeta unu", "kakao tozu",
-            "karabiber", "kimyon", "kekik", "pul biber", "sumak", "nane kuru", "sogan", "sarimsak",
+            "karabiber", "kimyon", "pul biber", "sumak", "nane kuru", "sogan", "sarimsak",
         )
         val INGREDIENT_ONLY_WORD_TOKENS = arrayOf(
-            " un ", " tuz ", " maya ", " krema ", " baharat ",
+            " un ", " tuz ", " maya ", " krema ", " baharat ", " kekik ",
+        )
+        val COOKED_MEAT_HINT_TOKENS = arrayOf("pismis", "kavrulmus", "kavurma", "izgara", "haslama", "firin", "sote")
+        val COOKED_VEG_DISH_HINT_TOKENS = arrayOf("yemegi", "musakka", "kizartma", "dolma", "sarma", "pilaki", "guvec", "turlu", "sote")
+        val NON_BREAKFAST_SALAD_MEZE_TOKENS = arrayOf(
+            "amerikan", "patates salata", "patlican salata", "ton balikli", "tavuklu salata",
+            "piyaz", "humus", "acili ezme", "tursu", "rus salata", "saksuka",
         )
         val RAW_LEMON_WORD_TOKENS = arrayOf(" limon ")
         val ALCOHOL_WORD_TOKENS = arrayOf(" bira ", " sarap ", " raki ", " viski ", " votka ", " cin ")
@@ -517,7 +579,8 @@ class FoodCulinaryClassifier @Inject constructor(
             "tere", "turp", "semizotu", "avokado", "yesil biber", "kapya", "carliston", "sivri biber",
             "gobek", "kivircik", "kirmizi lahana",
         )
-        val DAIRY_ROLE_TOKENS = arrayOf("yogurt", "ayran", "kefir", "cacik", "haydari", "peynir", "kasar", "ezine", "lor", "labne")
+        val DAIRY_ROLE_TOKENS = arrayOf("yogurt", "ayran", "kefir", "cacik", "haydari", "peynir", "kasar", "ezine", "labne")
+        val DAIRY_ROLE_WORD_TOKENS = arrayOf(" lor ")
         val PROTEIN_DRINK_TOKENS = arrayOf("sut", "ayran", "kefir", "probiyotik", "protein")
         val CARB_SIDE_DISH_TOKENS = arrayOf("pilav", "makarna", "eriste", "kuskus", "patates", "kisir", "bulgur", "sehriye")
         val LIGHT_VEG_DISH_TOKENS = arrayOf("zeytinyagli", "salata", "brokoli", "ispanak", "kabak", "taze fasulye", "bamya", "pirasa", "enginar", "kereviz", "semizotu", "bezelye")
@@ -527,7 +590,8 @@ class FoodCulinaryClassifier @Inject constructor(
         val SWEET_SPREAD_BREAKFAST_TOKENS = arrayOf("recel", "pekmez", "helva", "nutella", "sarelle", "banada", "findik kremasi")
         val PASTRY_MAIN_TOKENS = arrayOf("borek", "gozleme", "lahmacun", "pide", "pizza", "tost", "sandvic")
         val NUT_SEED_TOKENS = arrayOf("badem", "ceviz", "findik", "fistik", "kaju", "cekirdek", "chia", "keten", "kabak cekirdegi", "ezme")
-        val PACKAGED_SNACK_TOKENS = arrayOf("biskuvi", "cips", "gofret", "bar", "cikolata", "kraker")
+        val PACKAGED_SNACK_TOKENS = arrayOf("biskuvi", "cips", "gofret", "cikolata", "kraker")
+        val PACKAGED_SNACK_WORD_TOKENS = arrayOf(" bar ")
         val FAST_FOOD_TOKENS = arrayOf("hamburger", "cheeseburger", "pizza", "hot dog", "nugget", "patates kizartma", "sandvic")
         val PROCESSED_MEAT_TOKENS = arrayOf("salam", "sosis", "sucuk", "nugget", "jambon", "pepperoni")
 
@@ -535,11 +599,13 @@ class FoodCulinaryClassifier @Inject constructor(
         val FISH_WORD_TOKENS = arrayOf(" ton ")
         val POULTRY_TOKENS = arrayOf("tavuk", "pilic", "hindi", "banvit", "keskinoglu")
         val EXPLICIT_RED_MEAT_TOKENS = arrayOf(
-            "dana", "kuzu", "sigir", "pastirma", "sucuk", "salam", "sosis", "jambon", "pepperoni",
-            "etli", "et sote", "kiymali", "kiyma", "kavurma", "antrikot", "bonfile", "biftek", "pirzola",
-            "iskembe", "kelle", "paca", "iskender", "tas kebabi", "adana", "urfa", "beyti",
+            "kuzu", "sigir", "pastirma", "sucuk", "salam", "sosis", "jambon", "pepperoni",
+            "et sote", "kiymali", "kiyma", "kavurma", "antrikot", "bonfile", "biftek", "pirzola",
+            "iskembe", "kelle", "paca", "iskender", "tas kebabi", "adana kebap", "adana durum",
+            "urfa kebap", "urfa durum", "beyti",
             "karniyarik", "hunkar", "alinazik", "manti", "lahmacun", "dugun corbasi", "icli kofte",
         )
+        val EXPLICIT_RED_MEAT_WORD_TOKENS = arrayOf(" dana ", " etli ")
         val GENERIC_MEAT_DISH_TOKENS = arrayOf("kofte", "kebap", "doner", "hamburger", "tantuni")
         // Do NOT include "sebzeli" or bare "soya" here — "Sebzeli Tavuk" and "Soya Soslu Dana Eti" contain meat!
         val PLANT_PROTEIN_TOKENS = arrayOf("bitkisel", "vegan", "soya kofte", "soya kiyma", "soya eti", "tofu", "tempeh", "seitan", "etsiz")
@@ -547,22 +613,25 @@ class FoodCulinaryClassifier @Inject constructor(
         val HONEY_SUBSTRING_TOKENS = arrayOf("cicek bali", "cam bali", "suzme bal", "karakovan")
         val PLANT_MILK_TOKENS = arrayOf("badem sutu", "yulaf sutu", "soya sutu", "hindistan cevizi sutu", "bitkisel sut", "yulafli icecek")
         val DAIRY_ALLERGEN_TOKENS = arrayOf(
-            "sut", "yogurt", "peynir", "ayran", "kefir", "kasar", "lor", "ezine", "labne",
+            "sut", "yogurt", "peynir", "ayran", "kefir", "kasar", "ezine", "labne",
             "krema", "tereyag", "cacik", "haydari", "kaymak", "sutlac", "muhallebi", "kazandibi",
             "dondurma", "whey", "tulum", "hellim", "cheddar", "mozzarella", "yayla corbasi",
             "kremali", "manti", "alinazik", "hunkar", "iskender", "milk", "probiyotik",
             "kunefe", "puding", "danette", "cornetto", "magnum", "algida", "kinder", "nutella", "sarelle", "banada",
         )
+        val DAIRY_ALLERGEN_WORD_TOKENS = arrayOf(" lor ")
         val GLUTEN_ALLERGEN_TOKENS = arrayOf(
             "ekmek", "bugday", "bulgur", "makarna", "borek", "simit", "pogaca", "gozleme",
             "katmer", "manti", "lahmacun", "pide", "pizza", "hamburger", "tost", "sandvic",
-            "biskuvi", "kraker", "kek", "pasta", "baklava", "kuskus", "sehriye", "eriste",
-            "tarhana", "galeta", "lavas", "yufka", "arpa", "cavdar", "irmik", "gevrek",
+            "biskuvi", "kraker", "popkek", "pasta", "baklava", "kuskus", "sehriye", "eriste",
+            "tarhana", "galeta", "lavas", "yufka", "arpa sehriye", "cavdar", "irmik", "gevrek",
             "musli", "granola", "gofret", "kurabiye", "waffle", "krep", "pankek", "ezogelin",
-            "nugget", "icli kofte", "kisir", "cig kofte", "mercimek kofte", "unlu", "kepekli",
+            "nugget", "icli kofte", "kisir", "cig kofte", "mercimek kofte", "kepekli",
             "kunefe", "kadayif", "sekerpare", "lokma", "cornetto", "un helva", "un corba", "un kurabiye",
         )
-        val EGG_ALLERGEN_TOKENS = arrayOf("yumurta", "omlet", "menemen", "cilbir", "mayonez", "krep", "pankek", "waffle", "kek", "manti")
+        val GLUTEN_ALLERGEN_WORD_TOKENS = arrayOf(" kek ", " keki ", " arpa ", " unlu ")
+        val EGG_ALLERGEN_TOKENS = arrayOf("yumurta", "omlet", "menemen", "cilbir", "mayonez", "krep", "pankek", "waffle", "popkek", "manti")
+        val EGG_ALLERGEN_WORD_TOKENS = arrayOf(" kek ", " keki ")
         val TREE_NUT_ALLERGEN_TOKENS = arrayOf(
             "badem", "ceviz", "findik", "antep fistigi", "sam fistigi", "kaju", "kuruyemis",
             "asorti", "pikan", "fistikli", "kestane", "nutella", "sarelle", "banada", "kinder",

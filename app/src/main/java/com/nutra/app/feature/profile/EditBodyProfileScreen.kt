@@ -1,5 +1,10 @@
 package com.nutra.app.feature.profile
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,6 +42,9 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import com.nutra.app.core.designsystem.NutraButton
+import com.nutra.app.core.designsystem.NutraButtonSize
+import com.nutra.app.core.designsystem.NutraButtonStyle
 import com.nutra.app.core.designsystem.NutraCard
 import com.nutra.app.core.designsystem.NutraContentMaxWidth
 import com.nutra.app.core.designsystem.NutraDivider
@@ -121,6 +129,9 @@ fun EditBodyProfileScreen(
 
     val isAdolescent = age < BodyMetricBounds.ADULT_MIN_AGE
     val effectiveGoalType = if (isAdolescent) GoalType.MAINTAIN else goalType
+    val goalOrActivityChangedWithoutRecalc = !recalculateGoals && !isAdolescent && (
+        effectiveGoalType != profile.goalType || activity != profile.activityLevel
+        )
 
     // Debounce rapid hold-to-repeat stepper ticks so DataStore/Room aren't flooded,
     // and flush any unpersisted change immediately if the user navigates back within 250ms.
@@ -295,6 +306,39 @@ fun EditBodyProfileScreen(
                 }
             }
 
+            AnimatedVisibility(
+                visible = goalOrActivityChangedWithoutRecalc,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+            ) {
+                NutraCard(
+                    color = colors.accentSoft,
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Hedef veya hareket düzeyin değişti",
+                        style = NutraTheme.typography.label,
+                        color = colors.onAccentSoft,
+                    )
+                    Text(
+                        text = "Otomatik hesaplama kapalı olduğu için günlük kalori hedefin eski değerinde kaldı.",
+                        style = NutraTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                    )
+                    NutraButton(
+                        text = "Kaloriyi yeni hedefe göre güncelle",
+                        onClick = {
+                            recalculateGoals = true
+                            persistBodyProfile(shouldRecalculate = true)
+                        },
+                        style = NutraButtonStyle.Surface,
+                        size = NutraButtonSize.Small,
+                        hapticFeedback = HapticFeedbackType.Confirm,
+                    )
+                }
+            }
+
             Column(verticalArrangement = Arrangement.spacedBy(NutraTheme.spacing.md)) {
                 NutraSectionHeader(title = "Cinsiyet")
                 NutraSegmentedControl(
@@ -319,6 +363,7 @@ fun EditBodyProfileScreen(
                             title = option.title,
                             subtitle = if (isRestricted) "18 yaş altında hekim/diyetisyen gözetimi gerektirir" else option.subtitle,
                             selected = option == effectiveGoalType,
+                            enabled = !isRestricted,
                             onClick = {
                                 if (!isRestricted && option != goalType) {
                                     goalType = option
@@ -334,7 +379,6 @@ fun EditBodyProfileScreen(
                                     )
                                 }
                             },
-                            modifier = if (isRestricted) Modifier.graphicsLayer { alpha = 0.45f } else Modifier,
                         )
                     }
                 }
@@ -386,38 +430,44 @@ fun EditBodyProfileScreen(
                             onValueClick = { activeBodyField = BodyMetricField.CURRENT_WEIGHT },
                             valueMinWidth = 88.dp,
                         )
-                        if (effectiveGoalType != GoalType.MAINTAIN) {
-                            NutraDivider()
-                            NutraMetricStepperRow(
-                                label = "Hedef kilo",
-                                valueText = "${NutraFormatters.formatKg(targetWeight)} kg",
-                                onDecrement = {
-                                    val next = ((targetWeight - 0.5f) * 10f)
-                                        .roundToInt()
-                                        .coerceIn(BodyMetricBounds.MIN_WEIGHT_TENTHS, BodyMetricBounds.MAX_WEIGHT_TENTHS) / 10f
-                                    if (abs(next - targetWeight) >= 0.01f) {
-                                        targetWeight = next
-                                        persistBodyProfile(
-                                            nextTargetWeight = next,
-                                            shouldRecalculate = false,
-                                        )
-                                    }
-                                },
-                                onIncrement = {
-                                    val next = ((targetWeight + 0.5f) * 10f)
-                                        .roundToInt()
-                                        .coerceIn(BodyMetricBounds.MIN_WEIGHT_TENTHS, BodyMetricBounds.MAX_WEIGHT_TENTHS) / 10f
-                                    if (abs(next - targetWeight) >= 0.01f) {
-                                        targetWeight = next
-                                        persistBodyProfile(
-                                            nextTargetWeight = next,
-                                            shouldRecalculate = false,
-                                        )
-                                    }
-                                },
-                                onValueClick = { activeBodyField = BodyMetricField.TARGET_WEIGHT },
-                                valueMinWidth = 88.dp,
-                            )
+                        AnimatedVisibility(
+                            visible = effectiveGoalType != GoalType.MAINTAIN,
+                            enter = fadeIn() + expandVertically(),
+                            exit = fadeOut() + shrinkVertically(),
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                NutraDivider()
+                                NutraMetricStepperRow(
+                                    label = "Hedef kilo",
+                                    valueText = "${NutraFormatters.formatKg(targetWeight)} kg",
+                                    onDecrement = {
+                                        val next = ((targetWeight - 0.5f) * 10f)
+                                            .roundToInt()
+                                            .coerceIn(BodyMetricBounds.MIN_WEIGHT_TENTHS, BodyMetricBounds.MAX_WEIGHT_TENTHS) / 10f
+                                        if (abs(next - targetWeight) >= 0.01f) {
+                                            targetWeight = next
+                                            persistBodyProfile(
+                                                nextTargetWeight = next,
+                                                shouldRecalculate = false,
+                                            )
+                                        }
+                                    },
+                                    onIncrement = {
+                                        val next = ((targetWeight + 0.5f) * 10f)
+                                            .roundToInt()
+                                            .coerceIn(BodyMetricBounds.MIN_WEIGHT_TENTHS, BodyMetricBounds.MAX_WEIGHT_TENTHS) / 10f
+                                        if (abs(next - targetWeight) >= 0.01f) {
+                                            targetWeight = next
+                                            persistBodyProfile(
+                                                nextTargetWeight = next,
+                                                shouldRecalculate = false,
+                                            )
+                                        }
+                                    },
+                                    onValueClick = { activeBodyField = BodyMetricField.TARGET_WEIGHT },
+                                    valueMinWidth = 88.dp,
+                                )
+                            }
                         }
                         if (targetWeightMismatchHint != null) {
                             Text(
@@ -530,7 +580,7 @@ fun EditBodyProfileScreen(
                             .coerceIn(BodyMetricBounds.MIN_WEIGHT_TENTHS, BodyMetricBounds.MAX_WEIGHT_TENTHS)) / 10f
                         if (abs(next - currentWeight) >= 0.01f) {
                             currentWeight = next
-                            val nextTarget = if (goalType == GoalType.MAINTAIN) {
+                            val nextTarget = if (effectiveGoalType == GoalType.MAINTAIN) {
                                 targetWeight = next
                                 next
                             } else {

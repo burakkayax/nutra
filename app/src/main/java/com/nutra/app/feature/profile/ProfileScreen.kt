@@ -2,6 +2,9 @@ package com.nutra.app.feature.profile
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -85,11 +88,42 @@ fun ProfileScreen(
     onOpenDietaryPreferences: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val colors = NutraTheme.colors
-    if (state.isLoading) {
-        ProfileLoadingSkeleton(contentPadding = contentPadding)
-        return
+    val reducedMotion = NutraTheme.reducedMotion
+    Crossfade(
+        targetState = state.isLoading,
+        animationSpec = if (reducedMotion) snap() else tween(160),
+        label = "ProfileLoadingCrossfade",
+    ) { isLoading ->
+        if (isLoading) {
+            ProfileLoadingSkeleton(contentPadding = contentPadding)
+        } else {
+            ProfileLoadedContent(
+                state = state,
+                viewModel = viewModel,
+                contentPadding = contentPadding,
+                scrollToTopTrigger = scrollToTopTrigger,
+                onEditBodyProfile = onEditBodyProfile,
+                onOpenDailyGoals = onOpenDailyGoals,
+                onOpenWaterReminder = onOpenWaterReminder,
+                onOpenDietaryPreferences = onOpenDietaryPreferences,
+            )
+        }
     }
+}
+
+@Composable
+private fun ProfileLoadedContent(
+    state: ProfileUiState,
+    viewModel: ProfileViewModel,
+    contentPadding: PaddingValues,
+    scrollToTopTrigger: Int,
+    onEditBodyProfile: () -> Unit,
+    onOpenDailyGoals: () -> Unit,
+    onOpenWaterReminder: () -> Unit,
+    onOpenDietaryPreferences: () -> Unit,
+) {
+    val colors = NutraTheme.colors
+    val reducedMotion = NutraTheme.reducedMotion
     val profile = state.profile
     val goals = profile.goals
     val context = LocalContext.current
@@ -103,7 +137,11 @@ fun ProfileScreen(
 
     LaunchedEffect(scrollToTopTrigger) {
         if (scrollToTopTrigger > 0) {
-            listState.animateScrollToItem(0)
+            if (reducedMotion) {
+                listState.scrollToItem(0)
+            } else {
+                listState.animateScrollToItem(0)
+            }
         }
     }
 
@@ -123,7 +161,7 @@ fun ProfileScreen(
         }
     }
 
-    val feedback = state.feedback
+    val feedback = state.feedback?.takeIf { it.scope == ProfileFeedbackScope.PROFILE_ROOT }
     val snackbarTimeoutMs = rememberAccessibleSnackbarTimeout(
         baseTimeoutMillis = if (feedback?.canUndoGoals == true) 4500L else 3200L,
         hasAction = feedback?.canUndoGoals == true,
@@ -131,7 +169,7 @@ fun ProfileScreen(
     LaunchedEffect(feedback?.eventId, feedback?.message) {
         if (feedback != null) {
             delay(snackbarTimeoutMs)
-            viewModel.clearFeedback()
+            viewModel.clearFeedback(feedback.eventId)
         }
     }
 
@@ -155,7 +193,7 @@ fun ProfileScreen(
             verticalArrangement = Arrangement.spacedBy(NutraTheme.spacing.xl),
         ) {
             // 1. Personal body & goal overview card
-            item(key = "body_profile_card") {
+            item(key = "body_profile_card", contentType = "body_profile_card") {
                 NutraCard {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -255,7 +293,7 @@ fun ProfileScreen(
             }
 
             // 2. Daily goals & water reminder entries
-            item(key = "goals_and_reminders") {
+            item(key = "goals_and_reminders", contentType = "goals_and_reminders") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     NutraSectionHeader(title = "Hedefler ve hatırlatıcılar")
 
@@ -334,7 +372,7 @@ fun ProfileScreen(
             }
 
             // 3. Appearance preferences
-            item(key = "appearance") {
+            item(key = "appearance", contentType = "appearance") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     NutraSectionHeader(title = "Görünüm")
 
@@ -400,7 +438,7 @@ fun ProfileScreen(
             }
 
             // 4. Backup & data management
-            item(key = "data_backup") {
+            item(key = "data_backup", contentType = "data_backup") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     NutraSectionHeader(title = "Veri ve yedekleme")
 

@@ -21,6 +21,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -372,6 +373,7 @@ class PredictiveBackOverlayState<T : Any>(
 
     internal fun startEnter(destination: T, reducedMotion: Boolean) {
         exitJob?.cancel()
+        exitJob = null
         cancelSpringJob?.cancel()
         enterJob?.cancel()
         isGesturing = false
@@ -390,6 +392,18 @@ class PredictiveBackOverlayState<T : Any>(
         }
     }
 
+    internal suspend fun clearDismissedOverlayImmediately() {
+        enterJob?.cancel()
+        cancelSpringJob?.cancel()
+        exitJob?.cancel()
+        exitJob = null
+        isGesturing = false
+        isCommittingExit = false
+        renderedDestination = null
+        backProgress.snapTo(0f)
+        commitExitProgress.snapTo(0f)
+    }
+
     internal fun startProgrammaticExit(
         isRtl: Boolean,
         reducedMotion: Boolean,
@@ -403,6 +417,7 @@ class PredictiveBackOverlayState<T : Any>(
         isCommittingExit = true
         swipeEdge = if (isRtl) BackEventCompat.EDGE_RIGHT else BackEventCompat.EDGE_LEFT
         exitJob = animationScope.launch {
+            val currentJob = coroutineContext[Job]
             try {
                 enterProgress.snapTo(1f)
                 commitExitProgress.snapTo(0f)
@@ -415,9 +430,12 @@ class PredictiveBackOverlayState<T : Any>(
                 )
             } finally {
                 withContext(NonCancellable) {
-                    if (latestCurrentDestination() == null) {
-                        renderedDestination = null
+                    if (exitJob === currentJob) {
+                        if (latestCurrentDestination() == null) {
+                            renderedDestination = null
+                        }
                         isCommittingExit = false
+                        exitJob = null
                         backProgress.snapTo(0f)
                         commitExitProgress.snapTo(0f)
                     }
@@ -438,6 +456,7 @@ class PredictiveBackOverlayState<T : Any>(
         isCommittingExit = true
         onCommitDismiss()
         exitJob = animationScope.launch {
+            val currentJob = coroutineContext[Job]
             try {
                 enterProgress.snapTo(1f)
                 commitExitProgress.snapTo(0f)
@@ -448,11 +467,21 @@ class PredictiveBackOverlayState<T : Any>(
                         easing = FastOutSlowInEasing,
                     ),
                 )
+                // If animator_duration_scale == 0f (instant animateTo), allow async state holders
+                // (e.g., ViewModel StateFlow -> Compose subcomposition) up to 2 frames to settle.
+                var settleFrames = 0
+                while (latestCurrentDestination() != null && settleFrames < 2) {
+                    withFrameNanos { }
+                    settleFrames++
+                }
             } finally {
                 withContext(NonCancellable) {
-                    if (latestCurrentDestination() == null) {
-                        renderedDestination = null
+                    if (exitJob === currentJob) {
+                        if (latestCurrentDestination() == null) {
+                            renderedDestination = null
+                        }
                         isCommittingExit = false
+                        exitJob = null
                         backProgress.snapTo(0f)
                         commitExitProgress.snapTo(0f)
                     }
@@ -509,7 +538,10 @@ fun <T : Any> NutraPredictiveBackOverlayHost(
     val density = LocalDensity.current.density
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val latestCurrent by rememberUpdatedState(currentDestination)
-    val latestOnDismiss by rememberUpdatedState(onDismiss)
+    // Use referential equality so local function references with captured locals are never treated as equal.
+    val latestOnDismissState = remember {
+        mutableStateOf(onDismiss, referentialEqualityPolicy())
+    }.apply { value = onDismiss }
     val latestReducedMotion by rememberUpdatedState(reducedMotion)
 
     LaunchedEffect(currentDestination) {
@@ -518,12 +550,16 @@ fun <T : Any> NutraPredictiveBackOverlayHost(
             if (target != state.renderedDestination || state.isCommittingExit || state.enterProgress.value < 0.999f) {
                 state.startEnter(destination = target, reducedMotion = latestReducedMotion)
             }
-        } else if (state.renderedDestination != null && !state.isCommittingExit) {
-            state.startProgrammaticExit(
-                isRtl = isRtl,
-                reducedMotion = latestReducedMotion,
-                latestCurrentDestination = { latestCurrent },
-            )
+        } else if (state.renderedDestination != null) {
+            if (!state.isCommittingExit) {
+                state.startProgrammaticExit(
+                    isRtl = isRtl,
+                    reducedMotion = latestReducedMotion,
+                    latestCurrentDestination = { latestCurrent },
+                )
+            } else if (state.exitJob?.isActive != true) {
+                state.clearDismissedOverlayImmediately()
+            }
         }
     }
 
@@ -539,7 +575,7 @@ fun <T : Any> NutraPredictiveBackOverlayHost(
             }
             state.startCommittedExit(
                 reducedMotion = latestReducedMotion,
-                onCommitDismiss = latestOnDismiss,
+                onCommitDismiss = { latestOnDismissState.value.invoke() },
                 latestCurrentDestination = { latestCurrent },
             )
         } catch (e: CancellationException) {
@@ -549,7 +585,6 @@ fun <T : Any> NutraPredictiveBackOverlayHost(
     }
 
     val destinationToRender = state.renderedDestination ?: return
-    val isClosing by rememberUpdatedState(state.isCommittingExit)
     val borderColor = colors.textPrimary
     val shadowColor = colors.ink
 
@@ -574,16 +609,21 @@ fun <T : Any> NutraPredictiveBackOverlayHost(
                 borderColor = borderColor,
                 ambientShadowColor = shadowColor,
             )
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        if (isClosing) {
-                            event.changes.forEach { it.consume() }
+            .then(
+                if (state.isCommittingExit) {
+                    Modifier.pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                awaitPointerEvent(PointerEventPass.Initial)
+                                    .changes
+                                    .forEach { it.consume() }
+                            }
                         }
                     }
-                }
-            },
+                } else {
+                    Modifier
+                },
+            ),
     ) {
         content(destinationToRender)
     }
@@ -705,7 +745,9 @@ fun InlinePredictiveBackHandler(
 ) {
     val reducedMotion = NutraTheme.reducedMotion
     val latestReducedMotion by rememberUpdatedState(reducedMotion)
-    val latestOnCommit by rememberUpdatedState(onCommit)
+    val latestOnCommitState = remember {
+        mutableStateOf(onCommit, referentialEqualityPolicy())
+    }.apply { value = onCommit }
 
     PredictiveBackHandler(enabled = enabled && !state.isCommitting) { backEvents ->
         try {
@@ -717,7 +759,7 @@ fun InlinePredictiveBackHandler(
             }
             state.commitWithExit(
                 reducedMotion = latestReducedMotion,
-                onComplete = latestOnCommit,
+                onComplete = { latestOnCommitState.value.invoke() },
             )
         } catch (e: CancellationException) {
             state.cancelGestureWithSpring(reducedMotion = latestReducedMotion)

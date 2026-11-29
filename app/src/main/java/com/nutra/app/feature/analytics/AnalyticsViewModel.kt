@@ -48,6 +48,12 @@ enum class AnalyticsRangeOption(val days: Int, val title: String) {
     DAYS_30(30, "30 Gün"),
 }
 
+enum class AnalyticsFeedbackScope {
+    ANALYTICS_ROOT,
+    METABOLISM_DETAIL,
+    WEIGHT_HISTORY,
+}
+
 @Immutable
 data class AnalyticsProfileSlice(
     val goals: MacroGoals = MacroGoals(),
@@ -212,10 +218,23 @@ class AnalyticsViewModel @Inject constructor(
 
     private val showWeightDialogFlow = MutableStateFlow(false)
     private val feedbackSeq = AtomicLong(0L)
-    private val feedbackFlow = MutableStateFlow<Pair<String?, Long>>(null to 0L)
+    private val analyticsFeedbackFlow = MutableStateFlow<Pair<String?, Long>>(null to 0L)
+    private val metabolismFeedbackFlow = MutableStateFlow<Pair<String?, Long>>(null to 0L)
+    private val weightHistoryFeedbackFlow = MutableStateFlow<Pair<String?, Long>>(null to 0L)
     private val isUpdatingProposal = AtomicBoolean(false)
 
-    val metabolismFeedback: StateFlow<Pair<String?, Long>> = feedbackFlow.asStateFlow()
+    val metabolismFeedback: StateFlow<Pair<String?, Long>> = metabolismFeedbackFlow.asStateFlow()
+    val weightHistoryFeedback: StateFlow<Pair<String?, Long>> = weightHistoryFeedbackFlow.asStateFlow()
+
+    private fun feedbackFlowFor(scope: AnalyticsFeedbackScope): MutableStateFlow<Pair<String?, Long>> = when (scope) {
+        AnalyticsFeedbackScope.ANALYTICS_ROOT -> analyticsFeedbackFlow
+        AnalyticsFeedbackScope.METABOLISM_DETAIL -> metabolismFeedbackFlow
+        AnalyticsFeedbackScope.WEIGHT_HISTORY -> weightHistoryFeedbackFlow
+    }
+
+    private fun emitFeedback(scope: AnalyticsFeedbackScope, message: String) {
+        feedbackFlowFor(scope).value = message to feedbackSeq.incrementAndGet()
+    }
 
     private val rangeSummaryFlow = combine(rangeFlow, todayFlow) { option, end ->
         option to end
@@ -311,7 +330,7 @@ class AnalyticsViewModel @Inject constructor(
 
     private val dialogFeedbackStateFlow = combine(
         showWeightDialogFlow,
-        feedbackFlow,
+        analyticsFeedbackFlow,
     ) { showDialog, (feedbackMsg, feedbackId) ->
         AnalyticsDialogFeedbackState(
             showAddWeightDialog = showDialog,
@@ -408,7 +427,10 @@ class AnalyticsViewModel @Inject constructor(
         showWeightDialogFlow.value = false
     }
 
-    fun logNewWeight(weightKg: Float) {
+    fun logNewWeight(
+        weightKg: Float,
+        scope: AnalyticsFeedbackScope = AnalyticsFeedbackScope.ANALYTICS_ROOT,
+    ) {
         if (!weightKg.isFinite()) return
         val safeWeight = weightKg.coerceIn(BodyMetricBounds.MIN_WEIGHT_KG, BodyMetricBounds.MAX_WEIGHT_KG)
         viewModelScope.launch {
@@ -416,32 +438,51 @@ class AnalyticsViewModel @Inject constructor(
             todayFlow.value = today
             nutritionRepository.logWeight(today.toString(), safeWeight)
             showWeightDialogFlow.value = false
-            feedbackFlow.value = "${NutraFormatters.formatKg(safeWeight)} kg tartı kaydedildi" to feedbackSeq.incrementAndGet()
+            emitFeedback(scope, "${NutraFormatters.formatKg(safeWeight)} kg tartı kaydedildi")
         }
     }
 
-    fun updateWeightEntry(entry: WeightEntry, newWeightKg: Float) {
+    fun updateWeightEntry(
+        entry: WeightEntry,
+        newWeightKg: Float,
+        scope: AnalyticsFeedbackScope = AnalyticsFeedbackScope.WEIGHT_HISTORY,
+    ) {
         if (!newWeightKg.isFinite()) return
         val safeWeight = newWeightKg.coerceIn(BodyMetricBounds.MIN_WEIGHT_KG, BodyMetricBounds.MAX_WEIGHT_KG)
         viewModelScope.launch {
             nutritionRepository.updateWeightEntry(entry, safeWeight)
-            feedbackFlow.value = "${NutraFormatters.formatShortDate(entry.dateIso)} tartısı ${NutraFormatters.formatKg(safeWeight)} kg olarak güncellendi" to feedbackSeq.incrementAndGet()
+            emitFeedback(
+                scope,
+                "${NutraFormatters.formatShortDate(entry.dateIso)} tartısı ${NutraFormatters.formatKg(safeWeight)} kg olarak güncellendi",
+            )
         }
     }
 
-    fun deleteWeightEntry(entry: WeightEntry) {
+    fun deleteWeightEntry(
+        entry: WeightEntry,
+        scope: AnalyticsFeedbackScope = AnalyticsFeedbackScope.WEIGHT_HISTORY,
+    ) {
         viewModelScope.launch {
             nutritionRepository.deleteWeightEntry(entry.id)
             scrubbedWeightIndexFlow.value = null
-            feedbackFlow.value = "${NutraFormatters.formatShortDate(entry.dateIso)} tartı kaydı silindi" to feedbackSeq.incrementAndGet()
+            emitFeedback(scope, "${NutraFormatters.formatShortDate(entry.dateIso)} tartı kaydı silindi")
         }
     }
 
-    fun clearFeedback() {
-        feedbackFlow.value = null to feedbackSeq.get()
+    fun clearFeedback(
+        scope: AnalyticsFeedbackScope = AnalyticsFeedbackScope.ANALYTICS_ROOT,
+        eventId: Long? = null,
+    ) {
+        val targetFlow = feedbackFlowFor(scope)
+        if (eventId == null || targetFlow.value.second == eventId) {
+            targetFlow.value = null to targetFlow.value.second
+        }
     }
 
-    fun approveCalorieProposal(proposal: CalorieTargetProposal) {
+    fun approveCalorieProposal(
+        proposal: CalorieTargetProposal,
+        scope: AnalyticsFeedbackScope = AnalyticsFeedbackScope.ANALYTICS_ROOT,
+    ) {
         if (!isUpdatingProposal.compareAndSet(false, true)) return
         viewModelScope.launch {
             try {
@@ -468,19 +509,24 @@ class AnalyticsViewModel @Inject constructor(
                         ),
                     )
                 }
-                feedbackFlow.value = "Günlük kalori hedefi ${NutraFormatters.formatInt(proposal.proposedGoals.calories)} kcal olarak güncellendi" to feedbackSeq.incrementAndGet()
+                emitFeedback(
+                    scope,
+                    "Günlük kalori hedefi ${NutraFormatters.formatInt(proposal.proposedGoals.calories)} kcal olarak güncellendi",
+                )
             } finally {
                 isUpdatingProposal.set(false)
             }
         }
     }
 
-    fun dismissCalorieProposal() {
+    fun dismissCalorieProposal(
+        scope: AnalyticsFeedbackScope = AnalyticsFeedbackScope.ANALYTICS_ROOT,
+    ) {
         if (!isUpdatingProposal.compareAndSet(false, true)) return
         viewModelScope.launch {
             try {
                 nutritionRepository.dismissAdaptiveCalorieProposal(LocalDate.now().toString())
-                feedbackFlow.value = "Mevcut kalori hedefin korundu" to feedbackSeq.incrementAndGet()
+                emitFeedback(scope, "Mevcut kalori hedefin korundu")
             } finally {
                 isUpdatingProposal.set(false)
             }

@@ -1201,8 +1201,9 @@ open class AdaptiveMetabolismEngine @Inject constructor(
                     isLoss = true,
                     isInitialPhase = false,
                 )
+                val maxSafeDeficit = min(600, (estimatedTdee * 0.25).roundToInt()).coerceAtLeast(250)
                 val idealDeficit = ((targetWeeklyLossKg * rho) / 7.0).roundToInt()
-                    .coerceIn(250, min(600, (estimatedTdee * 0.25).roundToInt()))
+                    .coerceIn(250, maxSafeDeficit)
                 estimatedTdee - idealDeficit
             }
             GoalType.MAINTAIN -> estimatedTdee

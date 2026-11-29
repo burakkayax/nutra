@@ -2,6 +2,7 @@ package com.nutra.app.feature.dashboard
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
@@ -26,9 +27,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -92,9 +95,10 @@ internal fun MealCardHeaderRow(
         MealType.DINNER -> NutraIcons.DinnerDining
         MealType.SNACK -> NutraIcons.LocalCafe
     }
+    val reducedMotion = NutraTheme.reducedMotion
     val chevronRotationState = animateFloatAsState(
         targetValue = if (isExpanded) 180f else 0f,
-        animationSpec = tween(200),
+        animationSpec = if (reducedMotion) snap() else tween(200),
         label = "mealChevron",
     )
     val cardShape = if (isExpanded) MealCardTopShape else NutraTheme.shapes.lg
@@ -228,8 +232,6 @@ internal fun MealLogLazyRowContainer(
     onDelete: (MealLogItem) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val dismissState = rememberSwipeToDismissBoxState()
-    var dismissDispatched by remember(item.id, item.timestampMillis) { mutableStateOf(false) }
     val macroSummary = remember(
         item.id,
         item.formattedQuantity,
@@ -269,94 +271,100 @@ internal fun MealLogLazyRowContainer(
         if (isFirst) {
             NutraDivider()
         }
-        SwipeToDismissBox(
-            state = dismissState,
-            enableDismissFromStartToEnd = false,
-            onDismiss = { value ->
-                if (value == SwipeToDismissBoxValue.EndToStart && !dismissDispatched) {
-                    dismissDispatched = true
-                    onDelete(item)
-                }
-            },
-            backgroundContent = {
-                val isSwipingToDelete =
-                    dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart ||
-                        dismissState.targetValue == SwipeToDismissBoxValue.EndToStart
-                if (isSwipingToDelete) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(NutraTheme.shapes.xs)
-                            .background(NutraTheme.colors.dangerSoft)
-                            .padding(horizontal = 16.dp),
-                        contentAlignment = Alignment.CenterEnd,
-                    ) {
-                        Icon(
-                            imageVector = NutraIcons.DeleteOutline,
-                            contentDescription = "Sil",
-                            tint = NutraTheme.colors.dangerText,
-                            modifier = Modifier.graphicsLayer {
-                                val p = dismissState.progress.coerceIn(0f, 1f)
-                                val scale = 0.8f + (0.3f * p)
-                                scaleX = scale
-                                scaleY = scale
-                                alpha = 0.45f + (0.55f * p)
-                            },
-                        )
+        key(item.id, item.timestampMillis) {
+            val dismissState = rememberSwipeToDismissBoxState(
+                positionalThreshold = { totalDistance -> totalDistance * 0.45f },
+            )
+            var dismissDispatched by remember { mutableStateOf(false) }
+            SwipeToDismissBox(
+                state = dismissState,
+                enableDismissFromStartToEnd = false,
+                onDismiss = { value ->
+                    if (value == SwipeToDismissBoxValue.EndToStart && !dismissDispatched) {
+                        dismissDispatched = true
+                        onDelete(item)
                     }
-                }
-            },
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 52.dp)
-                    .clip(NutraTheme.shapes.xs)
-                    .background(NutraTheme.colors.surface)
-                    .semantics(mergeDescendants = true) {
-                        contentDescription = accessibleSummary
-                        customActions = listOf(
-                            CustomAccessibilityAction(label = "Porsiyonu düzenle") {
-                                onEdit(item)
-                                true
-                            },
-                            CustomAccessibilityAction(label = "Kaydı sil") {
-                                onDelete(item)
-                                true
-                            },
-                        )
+                },
+                backgroundContent = {
+                    val isSwipingToDelete =
+                        dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart ||
+                            dismissState.targetValue == SwipeToDismissBoxValue.EndToStart
+                    if (isSwipingToDelete) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(NutraTheme.shapes.xs)
+                                .background(NutraTheme.colors.dangerSoft)
+                                .padding(horizontal = 16.dp),
+                            contentAlignment = Alignment.CenterEnd,
+                        ) {
+                            Icon(
+                                imageVector = NutraIcons.DeleteOutline,
+                                contentDescription = "Sil",
+                                tint = NutraTheme.colors.dangerText,
+                                modifier = Modifier.graphicsLayer {
+                                    val p = dismissState.progress.coerceIn(0f, 1f)
+                                    val scale = 0.8f + (0.3f * p)
+                                    scaleX = scale
+                                    scaleY = scale
+                                    alpha = 0.45f + (0.55f * p)
+                                },
+                            )
+                        }
                     }
-                    .clickable(role = Role.Button, onClickLabel = "Porsiyonu düzenle") { onEdit(item) }
-                    .padding(horizontal = 4.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                },
             ) {
-                Column(
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .clip(NutraTheme.shapes.xs)
+                        .background(NutraTheme.colors.surface)
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = accessibleSummary
+                            customActions = listOf(
+                                CustomAccessibilityAction(label = "Porsiyonu düzenle") {
+                                    onEdit(item)
+                                    true
+                                },
+                                CustomAccessibilityAction(label = "Kaydı sil") {
+                                    onDelete(item)
+                                    true
+                                },
+                            )
+                        }
+                        .clickable(role = Role.Button, onClickLabel = "Porsiyonu düzenle") { onEdit(item) }
+                        .padding(horizontal = 4.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = item.foodName,
+                            style = NutraTheme.typography.titleSmall,
+                            color = NutraTheme.colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = macroSummary,
+                            style = NutraTheme.typography.caption,
+                            color = NutraTheme.colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     Text(
-                        text = item.foodName,
-                        style = NutraTheme.typography.titleSmall,
+                        text = caloriesText,
+                        style = NutraTheme.typography.numberSmall,
                         color = NutraTheme.colors.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = macroSummary,
-                        style = NutraTheme.typography.caption,
-                        color = NutraTheme.colors.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Text(
-                    text = caloriesText,
-                    style = NutraTheme.typography.numberSmall,
-                    color = NutraTheme.colors.textPrimary,
-                )
             }
         }
         if (!isLast) {
@@ -442,6 +450,7 @@ internal fun EditLoggedFoodPortionDialog(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                val reducedMotion = NutraTheme.reducedMotion
                 presets.forEach { preset ->
                     val isSelected = multiplier == preset
                     val label = if (isRawGramMode) {
@@ -451,20 +460,28 @@ internal fun EditLoggedFoodPortionDialog(
                     }
                     val bgState = animateColorAsState(
                         targetValue = if (isSelected) colors.ink else colors.surfaceMuted,
-                        animationSpec = tween(160),
+                        animationSpec = if (reducedMotion) snap() else tween(160),
                         label = "editPortionPillBg",
                     )
                     val fg by animateColorAsState(
                         targetValue = if (isSelected) colors.onInk else colors.textPrimary,
-                        animationSpec = tween(160),
+                        animationSpec = if (reducedMotion) snap() else tween(160),
                         label = "editPortionPillFg",
                     )
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 40.dp)
+                            .minimumInteractiveComponentSize()
+                            .heightIn(min = 44.dp)
                             .clip(NutraTheme.shapes.pill)
                             .drawBehind { drawRect(bgState.value) }
+                            .then(
+                                if (!isSelected) {
+                                    Modifier.border(1.dp, colors.divider, NutraTheme.shapes.pill)
+                                } else {
+                                    Modifier
+                                },
+                            )
                             .selectable(selected = isSelected, role = Role.RadioButton) {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 multiplier = preset
@@ -505,6 +522,8 @@ internal fun EditLoggedFoodPortionDialog(
                 )
                 Row(
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .heightIn(min = 44.dp)
                         .clip(NutraTheme.shapes.pill)
                         .background(colors.surfaceElevated)
                         .border(1.dp, colors.divider, NutraTheme.shapes.pill)

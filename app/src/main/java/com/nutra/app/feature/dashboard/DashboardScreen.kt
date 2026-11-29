@@ -2,7 +2,11 @@ package com.nutra.app.feature.dashboard
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
@@ -26,12 +30,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -60,7 +64,9 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalAccessibilityManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
@@ -103,25 +109,57 @@ fun DashboardScreen(
     onOpenIntelligenceStudio: (MealType?, IntelligenceStudioTab) -> Unit = { _, _ -> },
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val reducedMotion = NutraTheme.reducedMotion
     LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
         viewModel.refreshToday()
     }
-    if (state.isLoading) {
-        DashboardLoadingSkeleton(contentPadding = contentPadding)
-        return
+    Crossfade(
+        targetState = state.isLoading,
+        animationSpec = if (reducedMotion) snap() else tween(160),
+        label = "DashboardLoadingCrossfade",
+    ) { isLoading ->
+        if (isLoading) {
+            DashboardLoadingSkeleton(contentPadding = contentPadding)
+        } else {
+            DashboardLoadedContent(
+                state = state,
+                viewModel = viewModel,
+                contentPadding = contentPadding,
+                scrollToTopTrigger = scrollToTopTrigger,
+                intelligenceCardStateFlow = intelligenceCardStateFlow,
+                onOpenIntelligenceStudio = onOpenIntelligenceStudio,
+            )
+        }
     }
+}
+
+@Composable
+private fun DashboardLoadedContent(
+    state: DashboardUiState,
+    viewModel: DashboardViewModel,
+    contentPadding: PaddingValues,
+    scrollToTopTrigger: Int,
+    intelligenceCardStateFlow: StateFlow<DashboardIntelligenceCardState?>?,
+    onOpenIntelligenceStudio: (MealType?, IntelligenceStudioTab) -> Unit,
+) {
     val haptic = LocalHapticFeedback.current
     val layoutDirection = LocalLayoutDirection.current
     val accessibilityManager = LocalAccessibilityManager.current
+    val reducedMotion = NutraTheme.reducedMotion
     val listState = rememberLazyListState()
     val headerCollapseFraction = rememberHeaderCollapseFraction(listState)
     val defaultTopClearance = contentPadding.calculateTopPadding() + NutraStickyHeaderTopReservedPadding
     var measuredHeaderHeight by remember { mutableStateOf(defaultTopClearance) }
+    var measuredCalendarStripHeight by remember { mutableStateOf(132.dp) }
     val effectiveTopPadding = maxOf(defaultTopClearance, measuredHeaderHeight + 4.dp)
 
     LaunchedEffect(scrollToTopTrigger) {
         if (scrollToTopTrigger > 0) {
-            listState.animateScrollToItem(0)
+            if (reducedMotion) {
+                listState.scrollToItem(0)
+            } else {
+                listState.animateScrollToItem(0)
+            }
         }
     }
 
@@ -140,6 +178,14 @@ fun DashboardScreen(
 
     val meals = state.dailySummary.meals
     val expandedMeals = state.expandedMeals
+    val onDeleteLoggedItem = remember(haptic, viewModel) {
+        { deleted: com.nutra.app.domain.model.MealLogItem ->
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            viewModel.deleteLoggedItem(deleted)
+        }
+    }
+    val onPreviousWeek = remember(viewModel) { { viewModel.shiftWeek(-1) } }
+    val onNextWeek = remember(viewModel) { { viewModel.shiftWeek(1) } }
 
     Box(
         modifier = Modifier
@@ -164,10 +210,10 @@ fun DashboardScreen(
                 Column(modifier = Modifier.padding(bottom = NutraTheme.spacing.xl)) {
                     AnimatedVisibility(
                         visible = state.isWeekCalendarVisible,
-                        enter = expandVertically(tween(220)) + fadeIn(tween(180)),
-                        exit = shrinkVertically(tween(180)) + fadeOut(tween(120)),
+                        enter = if (reducedMotion) EnterTransition.None else expandVertically(tween(220)) + fadeIn(tween(180)),
+                        exit = if (reducedMotion) ExitTransition.None else shrinkVertically(tween(180)) + fadeOut(tween(120)),
                     ) {
-                        Spacer(modifier = Modifier.height(132.dp))
+                        Spacer(modifier = Modifier.height(measuredCalendarStripHeight))
                     }
                     HeroNutritionCard(
                         consumedCalories = state.dailySummary.consumedCalories,
@@ -218,17 +264,23 @@ fun DashboardScreen(
                     key = "meal_header_${mealType.name}",
                     contentType = "meal_header",
                 ) {
+                    val onToggleExpand = remember(mealType, haptic, viewModel) {
+                        {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            viewModel.toggleMealExpanded(mealType)
+                        }
+                    }
+                    val onAddFoodClick = remember(mealType, viewModel) {
+                        { viewModel.openAddFoodModal(mealType) }
+                    }
                     MealCardHeaderRow(
                         mealType = mealType,
                         itemCount = mealSummary.items.size,
                         totalCalories = mealSummary.totalCalories,
                         isExpanded = isExpanded,
                         addBottomGap = !isExpanded && !isLastMeal,
-                        onToggleExpand = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            viewModel.toggleMealExpanded(mealType)
-                        },
-                        onAddFoodClick = { viewModel.openAddFoodModal(mealType) },
+                        onToggleExpand = onToggleExpand,
+                        onAddFoodClick = onAddFoodClick,
                         modifier = Modifier.animateItem(),
                     )
                 }
@@ -247,10 +299,7 @@ fun DashboardScreen(
                             isLast = isLast,
                             addBottomCardGap = isLast && !isLastMeal,
                             onEdit = viewModel::openEditLoggedItem,
-                            onDelete = { deleted ->
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                viewModel.deleteLoggedItem(deleted)
-                            },
+                            onDelete = onDeleteLoggedItem,
                             modifier = Modifier.animateItem(),
                         )
                     }
@@ -271,11 +320,16 @@ fun DashboardScreen(
             onToggleWeekCalendar = viewModel::toggleWeekCalendar,
             onJumpToToday = viewModel::jumpToToday,
             onSelectDate = viewModel::selectDate,
-            onPreviousWeek = { viewModel.shiftWeek(-1) },
-            onNextWeek = { viewModel.shiftWeek(1) },
+            onPreviousWeek = onPreviousWeek,
+            onNextWeek = onNextWeek,
             onHeaderHeightMeasured = { h ->
                 if (!state.isWeekCalendarVisible) {
                     measuredHeaderHeight = h
+                }
+            },
+            onCalendarHeightMeasured = { calHeight ->
+                if (calHeight > 0.dp) {
+                    measuredCalendarStripHeight = calHeight
                 }
             },
             modifier = Modifier.align(Alignment.TopCenter),
@@ -441,9 +495,13 @@ private fun DashboardHeader(
     onPreviousWeek: () -> Unit,
     onNextWeek: () -> Unit,
     onHeaderHeightMeasured: (Dp) -> Unit,
+    onCalendarHeightMeasured: (Dp) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val haptic = LocalHapticFeedback.current
+    val colors = NutraTheme.colors
+    val reducedMotion = NutraTheme.reducedMotion
+    val density = LocalDensity.current
     val isToday = selectedDate == today
     val (eyebrow, title) = remember(selectedDate, today) {
         val dayOfWeek = NutraFormatters.capitalizeTr(
@@ -464,22 +522,24 @@ private fun DashboardHeader(
         eyebrowText to titleText
     }
 
+    val isDefaultTodayButton = !isWeekCalendarVisible && isToday
     val calendarContainerColor by animateColorAsState(
         targetValue = when {
-            isWeekCalendarVisible -> NutraTheme.colors.ink
-            !isToday -> NutraTheme.colors.accentSoft
-            else -> NutraTheme.colors.surfaceMuted
+            isWeekCalendarVisible -> colors.ink
+            !isToday -> colors.accentSoft
+            !colors.isDark -> colors.surface
+            else -> colors.surfaceMuted
         },
-        animationSpec = tween(180),
+        animationSpec = if (reducedMotion) snap() else tween(180),
         label = "calendarButtonBg",
     )
     val calendarContentColor by animateColorAsState(
         targetValue = when {
-            isWeekCalendarVisible -> NutraTheme.colors.onInk
-            !isToday -> NutraTheme.colors.onAccentSoft
-            else -> NutraTheme.colors.textPrimary
+            isWeekCalendarVisible -> colors.onInk
+            !isToday -> colors.onAccentSoft
+            else -> colors.textPrimary
         },
-        animationSpec = tween(180),
+        animationSpec = if (reducedMotion) snap() else tween(180),
         label = "calendarButtonFg",
     )
 
@@ -488,21 +548,21 @@ private fun DashboardHeader(
         collapseFractionState = collapseFractionState,
         modifier = modifier,
         eyebrow = eyebrow,
-        eyebrowColor = if (isToday) NutraTheme.colors.onAccentSoft else NutraTheme.colors.textSecondary,
+        eyebrowColor = colors.textSecondary,
         horizontalPadding = horizontalPadding,
         onHeaderHeightMeasured = onHeaderHeightMeasured,
         actions = {
             AnimatedVisibility(
                 visible = !isToday && !isWeekCalendarVisible,
-                enter = fadeIn(tween(160)) + expandHorizontally(tween(180)),
-                exit = fadeOut(tween(120)) + shrinkHorizontally(tween(160)),
+                enter = if (reducedMotion) EnterTransition.None else fadeIn(tween(160)) + expandHorizontally(tween(180)),
+                exit = if (reducedMotion) ExitTransition.None else fadeOut(tween(120)) + shrinkHorizontally(tween(160)),
             ) {
                 Box(
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .heightIn(min = 44.dp)
                         .clip(NutraTheme.shapes.pill)
-                        .background(NutraTheme.colors.accentSoft)
+                        .background(colors.accentSoft)
                         .clickable(role = Role.Button) {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onJumpToToday()
@@ -513,7 +573,7 @@ private fun DashboardHeader(
                     Text(
                         text = "Bugün",
                         style = NutraTheme.typography.labelSmall,
-                        color = NutraTheme.colors.onAccentSoft,
+                        color = colors.onAccentSoft,
                     )
                 }
             }
@@ -529,15 +589,22 @@ private fun DashboardHeader(
                 iconSize = 20.dp,
                 containerColor = calendarContainerColor,
                 contentColor = calendarContentColor,
+                borderColor = if (isDefaultTodayButton && !colors.isDark) colors.divider else null,
             )
         },
         bottomContent = {
             AnimatedVisibility(
                 visible = isWeekCalendarVisible,
-                enter = expandVertically(tween(220)) + fadeIn(tween(180)),
-                exit = shrinkVertically(tween(180)) + fadeOut(tween(120)),
+                enter = if (reducedMotion) EnterTransition.None else expandVertically(tween(220)) + fadeIn(tween(180)),
+                exit = if (reducedMotion) ExitTransition.None else shrinkVertically(tween(180)) + fadeOut(tween(120)),
             ) {
-                Box(modifier = Modifier.padding(top = NutraTheme.spacing.md)) {
+                Box(
+                    modifier = Modifier
+                        .onSizeChanged { size ->
+                            onCalendarHeightMeasured(with(density) { size.height.toDp() })
+                        }
+                        .padding(top = NutraTheme.spacing.md),
+                ) {
                     WeekDateStrip(
                         today = today,
                         weekStart = weekStart,
@@ -564,6 +631,7 @@ private fun WeekDateStrip(
     onJumpToToday: () -> Unit,
 ) {
     val haptic = LocalHapticFeedback.current
+    val reducedMotion = NutraTheme.reducedMotion
     val latestOnPrevWeek by rememberUpdatedState(onPreviousWeek)
     val latestOnNextWeek by rememberUpdatedState(onNextWeek)
     val monthLabel = remember(weekStart) {
@@ -592,12 +660,13 @@ private fun WeekDateStrip(
             ) {
                 AnimatedVisibility(
                     visible = !isToday,
-                    enter = fadeIn(tween(160)) + expandHorizontally(tween(180)),
-                    exit = fadeOut(tween(120)) + shrinkHorizontally(tween(160)),
+                    enter = if (reducedMotion) EnterTransition.None else fadeIn(tween(160)) + expandHorizontally(tween(180)),
+                    exit = if (reducedMotion) ExitTransition.None else fadeOut(tween(120)) + shrinkHorizontally(tween(160)),
                 ) {
                     Box(
                         modifier = Modifier
-                            .heightIn(min = 40.dp)
+                            .minimumInteractiveComponentSize()
+                            .heightIn(min = 44.dp)
                             .clip(NutraTheme.shapes.pill)
                             .background(NutraTheme.colors.accentSoft)
                             .clickable(role = Role.Button) {
@@ -638,11 +707,15 @@ private fun WeekDateStrip(
         AnimatedContent(
             targetState = weekStart,
             transitionSpec = {
-                val forward = targetState >= initialState
-                (slideInHorizontally(tween(200)) { if (forward) it / 6 else -it / 6 } +
-                    fadeIn(tween(160))) togetherWith
-                    (slideOutHorizontally(tween(160)) { if (forward) -it / 6 else it / 6 } +
-                        fadeOut(tween(120)))
+                if (reducedMotion) {
+                    EnterTransition.None togetherWith ExitTransition.None
+                } else {
+                    val forward = targetState >= initialState
+                    (slideInHorizontally(tween(200)) { if (forward) it / 6 else -it / 6 } +
+                        fadeIn(tween(160))) togetherWith
+                        (slideOutHorizontally(tween(160)) { if (forward) -it / 6 else it / 6 } +
+                            fadeOut(tween(120)))
+                }
             },
             modifier = Modifier.pointerInput(Unit) {
                 var accumulatedDrag = 0f
@@ -700,13 +773,14 @@ private fun WeekDayCell(
 ) {
     val haptic = LocalHapticFeedback.current
     val colors = NutraTheme.colors
+    val reducedMotion = NutraTheme.reducedMotion
     val circleBgState = animateColorAsState(
         targetValue = when {
             isSelected -> colors.ink
             isDayToday -> colors.accentSoft
             else -> Color.Transparent
         },
-        animationSpec = tween(160),
+        animationSpec = if (reducedMotion) snap() else tween(160),
         label = "dayCircleBg",
     )
     val dayNumberColor by animateColorAsState(
@@ -716,7 +790,7 @@ private fun WeekDayCell(
             isFuture -> colors.textTertiary
             else -> colors.textPrimary
         },
-        animationSpec = tween(160),
+        animationSpec = if (reducedMotion) snap() else tween(160),
         label = "dayText",
     )
     val dayShort = remember(day) {
@@ -751,9 +825,10 @@ private fun WeekDayCell(
         )
         Box(
             modifier = Modifier
-                .size(36.dp)
+                .defaultMinSize(minWidth = 36.dp, minHeight = 36.dp)
                 .clip(CircleShape)
-                .drawBehind { drawRect(circleBgState.value) },
+                .drawBehind { drawRect(circleBgState.value) }
+                .padding(horizontal = 4.dp, vertical = 2.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(

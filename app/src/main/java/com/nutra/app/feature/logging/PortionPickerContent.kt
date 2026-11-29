@@ -1,13 +1,17 @@
 package com.nutra.app.feature.logging
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,6 +35,7 @@ import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -125,7 +130,7 @@ internal fun PortionPickerContent(
                     end = NutraTheme.spacing.screen,
                     bottom = 16.dp,
                 ),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+            verticalArrangement = Arrangement.spacedBy(NutraTheme.spacing.lg),
         ) {
             if (hasStrictDietaryGuardrail && food.isCustom && !food.allergenVerified) {
                 NutraCard(
@@ -416,9 +421,10 @@ private fun ExtendedNutritionDetailsCard(
     expanded: Boolean,
     onToggleExpanded: () -> Unit,
 ) {
+    val reducedMotion = NutraTheme.reducedMotion
     val arrowRotationState = animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
-        animationSpec = tween(180),
+        animationSpec = if (reducedMotion) snap() else tween(180),
         label = "extendedNutritionChevron",
     )
 
@@ -501,8 +507,8 @@ private fun ExtendedNutritionDetailsCard(
 
         AnimatedVisibility(
             visible = expanded,
-            enter = expandVertically(tween(200)) + fadeIn(tween(160)),
-            exit = shrinkVertically(tween(160)) + fadeOut(tween(120)),
+            enter = if (reducedMotion) EnterTransition.None else expandVertically(tween(200)) + fadeIn(tween(160)),
+            exit = if (reducedMotion) ExitTransition.None else shrinkVertically(tween(160)) + fadeOut(tween(120)),
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 NutraDivider(startIndent = 16.dp, endIndent = 16.dp)
@@ -585,21 +591,31 @@ private fun CompactMultiplierPill(
     unselectedColor: Color = NutraTheme.colors.surfaceMuted,
 ) {
     val haptic = LocalHapticFeedback.current
+    val colors = NutraTheme.colors
+    val reducedMotion = NutraTheme.reducedMotion
     val bgState = animateColorAsState(
-        targetValue = if (selected) NutraTheme.colors.ink else unselectedColor,
-        animationSpec = tween(150),
+        targetValue = if (selected) colors.ink else unselectedColor,
+        animationSpec = if (reducedMotion) snap() else tween(150),
         label = "multBg",
     )
     val fg by animateColorAsState(
-        targetValue = if (selected) NutraTheme.colors.onInk else NutraTheme.colors.textSecondary,
-        animationSpec = tween(150),
+        targetValue = if (selected) colors.onInk else colors.textPrimary,
+        animationSpec = if (reducedMotion) snap() else tween(150),
         label = "multFg",
     )
     Box(
         modifier = modifier
-            .heightIn(min = 40.dp)
+            .minimumInteractiveComponentSize()
+            .heightIn(min = 44.dp)
             .clip(NutraTheme.shapes.pill)
             .drawBehind { drawRect(bgState.value) }
+            .then(
+                if (!selected) {
+                    Modifier.border(1.dp, colors.divider, NutraTheme.shapes.pill)
+                } else {
+                    Modifier
+                },
+            )
             .selectable(selected = selected, role = Role.Tab) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()

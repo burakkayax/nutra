@@ -80,13 +80,13 @@ val DefaultNutraTypography = NutraTypography(
     titleLarge = style(28, 34, FontWeight.Bold, -0.9),
     titleMedium = style(19, 24, FontWeight.SemiBold, -0.4),
     titleSmall = style(15, 20, FontWeight.SemiBold, -0.15, tabular = true),
-    bodyLarge = style(16, 23, FontWeight.Normal, -0.1),
-    body = style(14, 20, FontWeight.Normal),
-    bodySmall = style(13, 18, FontWeight.Normal),
+    bodyLarge = style(16, 23, FontWeight.Normal, -0.1, tabular = true),
+    body = style(14, 20, FontWeight.Normal, tabular = true),
+    bodySmall = style(13, 18, FontWeight.Normal, tabular = true),
     label = style(14, 18, FontWeight.SemiBold, -0.1, tabular = true),
     labelSmall = style(12, 16, FontWeight.SemiBold, tabular = true),
     caption = style(12, 16, FontWeight.Normal, tabular = true),
-    overline = style(11, 14, FontWeight.SemiBold, 0.6),
+    overline = style(11, 14, FontWeight.SemiBold, 0.6, tabular = true),
 )
 
 val Material3Typography = Typography(

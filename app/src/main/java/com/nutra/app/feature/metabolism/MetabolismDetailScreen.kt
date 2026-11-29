@@ -6,6 +6,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -36,6 +39,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -227,7 +231,7 @@ fun MetabolismSummaryCard(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = "${proposal.title}: ${NutraFormatters.formatInt(proposal.currentGoals.calories)} → ${NutraFormatters.formatInt(proposal.proposedGoals.calories)} kcal",
+                    text = "${proposal.title}: ${NutraFormatters.formatInt(proposal.currentGoals.calories)}\u00A0→\u00A0${NutraFormatters.formatInt(proposal.proposedGoals.calories)}\u00A0kcal",
                     style = NutraTheme.typography.labelSmall,
                     color = colors.onAccentSoft,
                 )
@@ -244,7 +248,7 @@ fun MetabolismSummaryCard(
                     NutraButton(
                         text = "Kalsın",
                         onClick = onDismissProposal,
-                        style = NutraButtonStyle.Secondary,
+                        style = NutraButtonStyle.Surface,
                         size = NutraButtonSize.Small,
                     )
                 }
@@ -276,6 +280,7 @@ fun MetabolismDetailScreen(
     val listState = rememberLazyListState()
     val headerCollapseFraction = rememberHeaderCollapseFraction(listState)
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val defaultTopPadding = statusBarTop + NutraStickySubScreenHeaderTopReservedPadding
     var measuredHeaderHeight by remember { mutableStateOf(defaultTopPadding) }
 
@@ -293,14 +298,14 @@ fun MetabolismDetailScreen(
             contentPadding = PaddingValues(
                 start = NutraTheme.spacing.screen,
                 end = NutraTheme.spacing.screen,
-                top = maxOf(defaultTopPadding, measuredHeaderHeight + 6.dp),
-                bottom = 36.dp,
+                top = maxOf(defaultTopPadding, measuredHeaderHeight + 8.dp),
+                bottom = navBarBottom + 36.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+            verticalArrangement = Arrangement.spacedBy(NutraTheme.spacing.lg),
         ) {
                 // 1. Guardrail notice if active
                 if (analysis.guardrailState != MetabolismGuardrailState.NORMAL_ADULT && analysis.guardrailNotice != null) {
-                    item(key = "guardrail_banner") {
+                    item(key = "guardrail_banner", contentType = "guardrail") {
                         NutraCard(
                             color = colors.surfaceMuted,
                             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -320,8 +325,8 @@ fun MetabolismDetailScreen(
                 }
 
                 // 2. Hero TDEE & Uncertainty Overview
-                item(key = "hero_tdee") {
-                    NutraCard(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                item(key = "hero_tdee", contentType = "hero_tdee") {
+                    NutraCard(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -329,8 +334,8 @@ fun MetabolismDetailScreen(
                         ) {
                             Text(
                                 text = "Tahmini harcama (TDEE)",
-                                style = NutraTheme.typography.caption,
-                                color = colors.textSecondary,
+                                style = NutraTheme.typography.titleSmall,
+                                color = colors.textPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
@@ -359,7 +364,7 @@ fun MetabolismDetailScreen(
 
                         NutraLinearProgress(
                             progress = analysis.confidenceScore / 100f,
-                            color = colors.accent,
+                            color = if (analysis.confidenceScore >= 55) colors.accent else colors.warning,
                             height = 6.dp,
                         )
 
@@ -373,13 +378,13 @@ fun MetabolismDetailScreen(
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            CompactStatColumn("Başlangıç (BMR)", "${NutraFormatters.formatInt(analysis.priorBmrKcal)} kcal")
-                            CompactStatColumn("Formül TDEE", "${NutraFormatters.formatInt(analysis.priorTdeeKcal)} kcal")
+                            CompactStatColumn("Başlangıç (BMR)", "${NutraFormatters.formatInt(analysis.priorBmrKcal)} kcal", Modifier.weight(1f))
+                            CompactStatColumn("Formül TDEE", "${NutraFormatters.formatInt(analysis.priorTdeeKcal)} kcal", Modifier.weight(1f))
                             val delta = analysis.tdeeDeltaFromPriorKcal
                             val sign = if (delta > 0) "+" else ""
-                            CompactStatColumn("Kalibrasyon", "$sign${NutraFormatters.formatInt(delta)} kcal")
+                            CompactStatColumn("Kalibrasyon", "$sign${NutraFormatters.formatInt(delta)} kcal", Modifier.weight(1f))
                         }
                     }
                 }
@@ -387,7 +392,7 @@ fun MetabolismDetailScreen(
                 // 3. Approval-gated Calorie Target Proposal
                 val proposal = analysis.calorieProposal
                 if (proposal != null) {
-                    item(key = "calorie_proposal") {
+                    item(key = "calorie_proposal", contentType = "proposal") {
                         NutraCard(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text(
                                 text = proposal.title,
@@ -404,7 +409,7 @@ fun MetabolismDetailScreen(
                                     .fillMaxWidth()
                                     .clip(NutraTheme.shapes.md)
                                     .background(colors.surfaceMuted)
-                                    .padding(14.dp),
+                                    .padding(16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -420,7 +425,7 @@ fun MetabolismDetailScreen(
                                         maxLines = 1,
                                     )
                                     Text(
-                                        text = "P ${proposal.currentGoals.proteinGrams} · K ${proposal.currentGoals.carbsGrams} · Y ${proposal.currentGoals.fatGrams}g",
+                                        text = "P ${proposal.currentGoals.proteinGrams}g · K ${proposal.currentGoals.carbsGrams}g · Y ${proposal.currentGoals.fatGrams}g",
                                         style = NutraTheme.typography.caption,
                                         color = colors.textTertiary,
                                         maxLines = 1,
@@ -432,7 +437,7 @@ fun MetabolismDetailScreen(
                                     horizontalAlignment = Alignment.End,
                                     verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
-                                    Text("Önerilen hedef", style = NutraTheme.typography.caption, color = colors.accent)
+                                    Text("Önerilen hedef", style = NutraTheme.typography.caption, color = colors.onAccentSoft)
                                     Text(
                                         text = "${NutraFormatters.formatInt(proposal.proposedGoals.calories)} kcal",
                                         style = NutraTheme.typography.numberMedium,
@@ -440,7 +445,7 @@ fun MetabolismDetailScreen(
                                         maxLines = 1,
                                     )
                                     Text(
-                                        text = "P ${proposal.proposedGoals.proteinGrams} · K ${proposal.proposedGoals.carbsGrams} · Y ${proposal.proposedGoals.fatGrams}g",
+                                        text = "P ${proposal.proposedGoals.proteinGrams}g · K ${proposal.proposedGoals.carbsGrams}g · Y ${proposal.proposedGoals.fatGrams}g",
                                         style = NutraTheme.typography.caption,
                                         color = colors.textSecondary,
                                         textAlign = TextAlign.End,
@@ -477,7 +482,7 @@ fun MetabolismDetailScreen(
                                 NutraButton(
                                     text = "Kalsın",
                                     onClick = onDismissProposal,
-                                    style = NutraButtonStyle.Secondary,
+                                    style = NutraButtonStyle.Surface,
                                     size = NutraButtonSize.Medium,
                                 )
                             }
@@ -486,7 +491,7 @@ fun MetabolismDetailScreen(
                 }
 
                 // 4. Interactive TDEE & Calorie Intake Over Time Chart
-                item(key = "tdee_history_chart") {
+                item(key = "tdee_history_chart", contentType = "tdee_chart") {
                     val immutableHistory = remember(analysis.tdeeHistory) { analysis.tdeeHistory.toImmutableList() }
                     TdeeHistoryChartCard(
                         history = immutableHistory,
@@ -496,14 +501,14 @@ fun MetabolismDetailScreen(
                 }
 
                 // 5. Non-Linear Dynamic Weight Projection Fan Chart
-                item(key = "weight_projection_chart") {
+                item(key = "weight_projection_chart", contentType = "projection_chart") {
                     DynamicWeightProjectionCard(
                         analysis = analysis,
                     )
                 }
 
                 // 6. Multi-Hypothesis Plateau Diagnostics Card
-                item(key = "plateau_card") {
+                item(key = "plateau_card", contentType = "plateau") {
                     NutraCard(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -519,7 +524,7 @@ fun MetabolismDetailScreen(
                                 NutraBadge(
                                     text = "${analysis.plateauAssessment.stallDurationDays} gün",
                                     color = if (analysis.plateauAssessment.recommendsWaiting) colors.warningText else colors.onAccentSoft,
-                                    container = if (analysis.plateauAssessment.recommendsWaiting) colors.surfaceMuted else colors.accentSoft,
+                                    container = if (analysis.plateauAssessment.recommendsWaiting) colors.warningSoft else colors.accentSoft,
                                 )
                             }
                         }
@@ -533,7 +538,7 @@ fun MetabolismDetailScreen(
                             style = NutraTheme.typography.bodySmall,
                             color = colors.textSecondary,
                         )
-                        if (analysis.plateauAssessment.factors.isNotEmpty()) {
+                        if (analysis.plateauAssessment.isStalled && analysis.plateauAssessment.factors.isNotEmpty()) {
                             NutraDivider()
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 analysis.plateauAssessment.factors.forEach { factor ->
@@ -556,7 +561,7 @@ fun MetabolismDetailScreen(
                                         }
                                         NutraLinearProgress(
                                             progress = factor.likelihoodScore,
-                                            color = if (factor.likelihoodScore >= 0.7f) colors.warning else colors.accent,
+                                            color = if (factor.likelihoodScore >= 0.7f) colors.warning else colors.textTertiary,
                                             height = 4.dp,
                                         )
                                         Text(
@@ -572,7 +577,7 @@ fun MetabolismDetailScreen(
                 }
 
                 // 7. Data Quality & Reliability Transparency Card
-                item(key = "data_quality_card") {
+                item(key = "data_quality_card", contentType = "data_quality") {
                     val dq = analysis.dataQuality
                     NutraCard(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(
@@ -591,11 +596,11 @@ fun MetabolismDetailScreen(
                                 .clip(NutraTheme.shapes.sm)
                                 .background(colors.surfaceMuted)
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            CompactStatColumn("Tam gün (28 gün)", "${dq.completeIntakeDaysLast28} gün")
-                            CompactStatColumn("Tartı / hafta", "${NutraFormatters.formatKg(dq.weighInsPerWeek)}x")
-                            CompactStatColumn("Tartı oynaklığı", "±${NutraFormatters.formatKg(analysis.scaleVolatilityKg)} kg")
+                            CompactStatColumn("Tam gün (28g)", "${dq.completeIntakeDaysLast28} gün", Modifier.weight(1f))
+                            CompactStatColumn("Tartı / hafta", "${NutraFormatters.formatKg(dq.weighInsPerWeek)}x", Modifier.weight(1f))
+                            CompactStatColumn("Oynaklık", "±${NutraFormatters.formatKg(analysis.scaleVolatilityKg)} kg", Modifier.weight(1f))
                         }
                         dq.improvementTip?.let { tip ->
                             Text(
@@ -607,17 +612,13 @@ fun MetabolismDetailScreen(
                     }
                 }
 
-                item(key = "medical_disclaimer") {
+                item(key = "medical_disclaimer", contentType = "disclaimer") {
                     Text(
                         text = "Not: Bu analiz yalnızca kendi kayıtlarına dayanan tahmini bir enerji dengesi modelidir; tıbbi tanı veya tedavi yerine geçmez.",
                         style = NutraTheme.typography.caption,
                         color = colors.textTertiary,
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
-                }
-
-                item(key = "bottom_spacer") {
-                    Spacer(Modifier.navigationBarsPadding())
                 }
         }
 
@@ -662,13 +663,14 @@ fun MetabolismDetailLoadingScreen(
                 .widthIn(max = NutraContentMaxWidth)
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
                 .padding(
                     start = NutraTheme.spacing.screen,
                     end = NutraTheme.spacing.screen,
                     top = statusBarTop + NutraStickySubScreenHeaderTopReservedPadding + 8.dp,
                     bottom = 36.dp,
                 ),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+            verticalArrangement = Arrangement.spacedBy(NutraTheme.spacing.lg),
         ) {
             NutraCard(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 NutraSkeletonBar(pulseAlpha, Modifier.fillMaxWidth(0.45f).height(14.dp))
@@ -693,6 +695,7 @@ fun MetabolismDetailLoadingScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TdeeHistoryChartCard(
     history: ImmutableList<TdeeHistoryPoint>,
@@ -700,7 +703,14 @@ private fun TdeeHistoryChartCard(
     activeGoalKcal: Int,
 ) {
     val colors = NutraTheme.colors
-    val scrubbedIndexState = remember(history) { mutableStateOf<Int?>(null) }
+    // Keep a single MutableState across analysis updates so pointerInput never writes to a stale state
+    val scrubbedIndexState = remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(history.size) {
+        val current = scrubbedIndexState.value
+        if (current != null && current !in history.indices) {
+            scrubbedIndexState.value = null
+        }
+    }
 
     NutraCard(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         TdeeHistoryHeader(
@@ -728,9 +738,11 @@ private fun TdeeHistoryChartCard(
                     pt.rollingIntakeAvgKcal?.let { add(it) }
                 }
             }
-            val lo = (vals.minOrNull() ?: 1400) - 120
-            val hi = (vals.maxOrNull() ?: 2800) + 120
-            lo.toFloat() to hi.toFloat().coerceAtLeast(lo + 400f)
+            val rawLo = (vals.minOrNull() ?: 1400).toFloat()
+            val rawHi = (vals.maxOrNull() ?: 2800).toFloat()
+            val center = (rawLo + rawHi) / 2f
+            val halfSpan = maxOf((rawHi - rawLo) / 2f + 120f, 200f)
+            (center - halfSpan) to (center + halfSpan)
         }
 
         TdeeHistoryChartCanvas(
@@ -742,34 +754,34 @@ private fun TdeeHistoryChartCard(
             onScrub = { scrubbedIndexState.value = it },
         )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
             Text(
                 text = NutraFormatters.formatShortDate(history.first().dateIso, todayIso),
                 style = NutraTheme.typography.caption,
                 color = colors.textTertiary,
+                modifier = Modifier.align(Alignment.CenterStart),
             )
             Text(
                 text = "${NutraFormatters.formatInt(minY.roundToInt())} – ${NutraFormatters.formatInt(maxY.roundToInt())} kcal",
                 style = NutraTheme.typography.caption,
                 color = colors.textTertiary,
+                modifier = Modifier.align(Alignment.Center),
             )
             Text(
                 text = NutraFormatters.formatShortDate(history.last().dateIso, todayIso),
                 style = NutraTheme.typography.caption,
                 color = colors.textTertiary,
+                modifier = Modifier.align(Alignment.CenterEnd),
             )
         }
 
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             ChartLegendChip(colors.accent, "Adaptif TDEE")
-            ChartLegendChip(colors.carbs, "Ort. alım (14 gün)")
+            ChartLegendChip(colors.ink, "Ort. alım (14 gün)")
             ChartLegendChip(colors.textTertiary, "Formül")
         }
     }
@@ -793,10 +805,15 @@ private fun TdeeHistoryHeader(
     ) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
+                text = "TDEE ve alım geçmişi",
+                style = NutraTheme.typography.titleSmall,
+                color = colors.textPrimary,
+            )
+            Text(
                 text = if (scrubbedIndex != null && activePoint != null) {
-                    "${NutraFormatters.formatShortDate(activePoint.dateIso, todayIso)} · TDEE"
+                    "${NutraFormatters.formatShortDate(activePoint.dateIso, todayIso)} · Seçili nokta"
                 } else {
-                    "Zaman içinde tahmini TDEE ve alım"
+                    "Zaman içinde tahmini TDEE ve 14 günlük alım"
                 },
                 style = NutraTheme.typography.caption,
                 color = if (scrubbedIndex != null) colors.onAccentSoft else colors.textSecondary,
@@ -812,7 +829,7 @@ private fun TdeeHistoryHeader(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        NutraDot(color = colors.carbs, size = 6.dp)
+                        NutraDot(color = colors.ink, size = 6.dp)
                         Text(
                             text = "14 gün ort. alım: ${NutraFormatters.formatInt(intake)} kcal",
                             style = NutraTheme.typography.caption,
@@ -845,6 +862,9 @@ private fun TdeeHistoryChartCanvas(
 ) {
     val colors = NutraTheme.colors
     val haptic = LocalHapticFeedback.current
+    val latestOnScrub by rememberUpdatedState(onScrub)
+    val latestCount by rememberUpdatedState(history.size)
+    val latestScrubbed by rememberUpdatedState(scrubbedIndexState)
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -869,31 +889,37 @@ private fun TdeeHistoryChartCanvas(
                     }
                 }
             }
-            .pointerInput(history.size) {
+            .pointerInput(Unit) {
                 val padX = 10.dp.toPx()
                 detectTapGestures { offset ->
-                    val idx = metabolismChartIndexForX(offset.x, size.width, padX, history.size)
+                    val count = latestCount
+                    if (count <= 0) return@detectTapGestures
+                    val idx = metabolismChartIndexForX(offset.x, size.width, padX, count)
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onScrub(if (scrubbedIndexState.value == idx) null else idx)
+                    latestOnScrub(if (latestScrubbed.value == idx) null else idx)
                 }
             }
-            .pointerInput(history.size) {
+            .pointerInput(Unit) {
                 val padX = 10.dp.toPx()
                 var lastIdx = -1
                 detectHorizontalDragGestures(
                     onDragStart = { offset ->
-                        val idx = metabolismChartIndexForX(offset.x, size.width, padX, history.size)
+                        val count = latestCount
+                        if (count <= 0) return@detectHorizontalDragGestures
+                        val idx = metabolismChartIndexForX(offset.x, size.width, padX, count)
                         lastIdx = idx
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onScrub(idx)
+                        latestOnScrub(idx)
                     },
                     onHorizontalDrag = { change, _ ->
                         change.consume()
-                        val idx = metabolismChartIndexForX(change.position.x, size.width, padX, history.size)
+                        val count = latestCount
+                        if (count <= 0) return@detectHorizontalDragGestures
+                        val idx = metabolismChartIndexForX(change.position.x, size.width, padX, count)
                         if (idx != lastIdx) {
                             lastIdx = idx
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onScrub(idx)
+                            latestOnScrub(idx)
                         }
                     },
                 )
@@ -937,6 +963,7 @@ private fun TdeeHistoryChartCanvas(
                 }
                 val priorY = yFor(history.last().priorTdeeKcal.toFloat())
                 val bandColor = colors.accent.copy(alpha = 0.14f)
+                val intakeLineColor = colors.ink.copy(alpha = 0.78f)
                 val lineStroke = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                 val intakeStroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                 val dashStroke = 1.dp.toPx()
@@ -952,10 +979,10 @@ private fun TdeeHistoryChartCanvas(
                     )
                     drawPath(tdeePath, color = colors.accent, style = lineStroke)
                     if (intakePoints.size >= 2) {
-                        drawPath(intakePath, color = colors.carbs, style = intakeStroke)
+                        drawPath(intakePath, color = intakeLineColor, style = intakeStroke)
                     }
                     intakePoints.forEach { pt ->
-                        drawCircle(color = colors.carbs, radius = 3.5.dp.toPx(), center = pt)
+                        drawCircle(color = intakeLineColor, radius = 3.5.dp.toPx(), center = pt)
                     }
                     val activeIdx = scrubbedIndexState.value
                     if (activeIdx != null && activeIdx in history.indices) {
@@ -976,13 +1003,20 @@ private fun TdeeHistoryChartCanvas(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DynamicWeightProjectionCard(
     analysis: MetabolismAnalysisResult,
 ) {
     val colors = NutraTheme.colors
     val curve = analysis.projectionCurve
-    val scrubbedIndexState = remember(curve) { mutableStateOf<Int?>(null) }
+    val scrubbedIndexState = remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(curve.size) {
+        val current = scrubbedIndexState.value
+        if (current != null && current !in curve.indices) {
+            scrubbedIndexState.value = null
+        }
+    }
 
     NutraCard(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         ProjectionChartHeader(
@@ -1019,34 +1053,34 @@ private fun DynamicWeightProjectionCard(
                 onScrub = { scrubbedIndexState.value = it },
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
+            Box(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = "Bugün",
                     style = NutraTheme.typography.caption,
                     color = colors.textTertiary,
+                    modifier = Modifier.align(Alignment.CenterStart),
                 )
                 Text(
                     text = "${NutraFormatters.formatKg(minY)} – ${NutraFormatters.formatKg(maxY)} kg",
                     style = NutraTheme.typography.caption,
                     color = colors.textTertiary,
+                    modifier = Modifier.align(Alignment.Center),
                 )
                 Text(
                     text = "${curve.last().weekOffset}. hafta",
                     style = NutraTheme.typography.caption,
                     color = colors.textTertiary,
+                    modifier = Modifier.align(Alignment.CenterEnd),
                 )
             }
 
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                ChartLegendChip(colors.water, "Beklenen seyir")
-                ChartLegendChip(colors.water.copy(alpha = 0.35f), "Belirsizlik bandı")
+                ChartLegendChip(colors.ink, "Beklenen seyir")
+                ChartLegendChip(colors.ink.copy(alpha = 0.25f), "Belirsizlik bandı")
                 ChartLegendChip(colors.accent, "Hedef kilo")
             }
         }
@@ -1087,10 +1121,15 @@ private fun ProjectionChartHeader(
     ) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
+                text = "Kilo projeksiyonu (16 hafta)",
+                style = NutraTheme.typography.titleSmall,
+                color = colors.textPrimary,
+            )
+            Text(
                 text = if (scrubbedIndex != null && activePoint != null) {
                     "${activePoint.weekOffset}. hafta (${NutraFormatters.formatShortDateWithYearIfNeeded(activePoint.dateIso, referenceToday)})"
                 } else {
-                    "Doğrusal olmayan kilo projeksiyonu (16 hafta)"
+                    "Doğrusal olmayan dinamik seyir"
                 },
                 style = NutraTheme.typography.caption,
                 color = if (scrubbedIndex != null) colors.onAccentSoft else colors.textSecondary,
@@ -1129,6 +1168,9 @@ private fun ProjectionChartCanvas(
 ) {
     val colors = NutraTheme.colors
     val haptic = LocalHapticFeedback.current
+    val latestOnScrub by rememberUpdatedState(onScrub)
+    val latestCount by rememberUpdatedState(curve.size)
+    val latestScrubbed by rememberUpdatedState(scrubbedIndexState)
     val referenceToday = remember(todayIso) {
         runCatching { java.time.LocalDate.parse(todayIso) }.getOrElse { java.time.LocalDate.now() }
     }
@@ -1156,31 +1198,37 @@ private fun ProjectionChartCanvas(
                     }
                 }
             }
-            .pointerInput(curve.size) {
+            .pointerInput(Unit) {
                 val padX = 10.dp.toPx()
                 detectTapGestures { offset ->
-                    val idx = metabolismChartIndexForX(offset.x, size.width, padX, curve.size)
+                    val count = latestCount
+                    if (count <= 0) return@detectTapGestures
+                    val idx = metabolismChartIndexForX(offset.x, size.width, padX, count)
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onScrub(if (scrubbedIndexState.value == idx) null else idx)
+                    latestOnScrub(if (latestScrubbed.value == idx) null else idx)
                 }
             }
-            .pointerInput(curve.size) {
+            .pointerInput(Unit) {
                 val padX = 10.dp.toPx()
                 var lastIdx = -1
                 detectHorizontalDragGestures(
                     onDragStart = { offset ->
-                        val idx = metabolismChartIndexForX(offset.x, size.width, padX, curve.size)
+                        val count = latestCount
+                        if (count <= 0) return@detectHorizontalDragGestures
+                        val idx = metabolismChartIndexForX(offset.x, size.width, padX, count)
                         lastIdx = idx
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onScrub(idx)
+                        latestOnScrub(idx)
                     },
                     onHorizontalDrag = { change, _ ->
                         change.consume()
-                        val idx = metabolismChartIndexForX(change.position.x, size.width, padX, curve.size)
+                        val count = latestCount
+                        if (count <= 0) return@detectHorizontalDragGestures
+                        val idx = metabolismChartIndexForX(change.position.x, size.width, padX, count)
                         if (idx != lastIdx) {
                             lastIdx = idx
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onScrub(idx)
+                            latestOnScrub(idx)
                         }
                     },
                 )
@@ -1213,6 +1261,7 @@ private fun ProjectionChartCanvas(
                 }
                 val targetY = yFor(targetWeight)
                 val showTarget = targetWeight in minY..maxY
+                val projectionColor = colors.ink
                 val strokeStyle = Stroke(
                     width = 2.5.dp.toPx(),
                     cap = StrokeCap.Round,
@@ -1221,17 +1270,17 @@ private fun ProjectionChartCanvas(
                 )
 
                 onDrawBehind {
-                    drawPath(fanPath, color = colors.water.copy(alpha = 0.16f))
+                    drawPath(fanPath, color = projectionColor.copy(alpha = 0.11f))
                     if (showTarget) {
                         drawLine(
-                            color = colors.accent.copy(alpha = 0.55f),
+                            color = colors.accent.copy(alpha = 0.65f),
                             start = Offset(padX, targetY),
                             end = Offset(size.width - padX, targetY),
                             strokeWidth = 1.2.dp.toPx(),
                             pathEffect = DashedLineEffect,
                         )
                     }
-                    drawPath(expectedPath, color = colors.water, style = strokeStyle)
+                    drawPath(expectedPath, color = projectionColor, style = strokeStyle)
                     val idx = scrubbedIndexState.value
                     if (idx != null && idx in curve.indices) {
                         val cx = xFor(idx)
@@ -1244,7 +1293,7 @@ private fun ProjectionChartCanvas(
                             pathEffect = CursorDashEffect,
                         )
                         drawCircle(color = colors.surface, radius = 6.dp.toPx(), center = Offset(cx, cy))
-                        drawCircle(color = colors.water, radius = 4.dp.toPx(), center = Offset(cx, cy))
+                        drawCircle(color = projectionColor, radius = 4.dp.toPx(), center = Offset(cx, cy))
                     }
                 }
             },
@@ -1255,20 +1304,23 @@ private fun ProjectionChartCanvas(
 private fun CompactStatColumn(
     label: String,
     value: String,
+    modifier: Modifier = Modifier,
 ) {
     val colors = NutraTheme.colors
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(
             text = label,
             style = NutraTheme.typography.caption,
             color = colors.textTertiary,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
         Text(
             text = value,
             style = NutraTheme.typography.label,
             color = colors.textPrimary,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

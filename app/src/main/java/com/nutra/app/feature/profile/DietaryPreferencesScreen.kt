@@ -12,11 +12,13 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardActions
@@ -46,6 +48,7 @@ import com.nutra.app.core.datastore.MAX_EXCLUDED_KEYWORDS
 import com.nutra.app.core.designsystem.NutraCard
 import com.nutra.app.core.designsystem.NutraChip
 import com.nutra.app.core.designsystem.NutraContentMaxWidth
+import com.nutra.app.core.designsystem.NutraDisabledAlpha
 import com.nutra.app.core.designsystem.NutraDivider
 import com.nutra.app.core.designsystem.NutraIconButton
 import com.nutra.app.core.designsystem.NutraSectionHeader
@@ -126,11 +129,12 @@ fun DietaryPreferencesScreen(
 
     val isGuardrailActive = dietary.specialHealthGuardrail || profile.age < AdaptiveMetabolismEngine.MIN_ADULT_AGE
 
+    val bottomInsets = WindowInsets.navigationBars.union(WindowInsets.ime)
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.background)
-            .imePadding(),
+            .background(colors.background),
     ) {
         Column(
             modifier = Modifier
@@ -138,10 +142,10 @@ fun DietaryPreferencesScreen(
                 .widthIn(max = NutraContentMaxWidth)
                 .fillMaxSize()
                 .verticalScroll(scrollState)
-                .navigationBarsPadding()
+                .windowInsetsPadding(bottomInsets)
                 .padding(horizontal = NutraTheme.spacing.screen)
                 .padding(
-                    top = maxOf(defaultTopPadding, measuredHeaderHeight + 6.dp),
+                    top = maxOf(defaultTopPadding, measuredHeaderHeight + 8.dp),
                     bottom = 24.dp,
                 ),
             verticalArrangement = Arrangement.spacedBy(NutraTheme.spacing.xl),
@@ -286,7 +290,6 @@ fun DietaryPreferencesScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .graphicsLayer { alpha = if (isGuardrailActive) 0.5f else 1f }
                             .clip(NutraTheme.shapes.sm)
                             .toggleable(
                                 value = profile.adaptiveMetabolismEnabled && !isGuardrailActive,
@@ -302,7 +305,10 @@ fun DietaryPreferencesScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(
-                            modifier = Modifier.weight(1f).padding(end = 12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 12.dp)
+                                .graphicsLayer { alpha = if (isGuardrailActive) NutraDisabledAlpha else 1f },
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             Text(
@@ -393,7 +399,7 @@ fun DietaryPreferencesScreen(
             tone = feedback?.tone ?: NutraSnackbarTone.Success,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
+                .windowInsetsPadding(bottomInsets)
                 .padding(horizontal = NutraTheme.spacing.screen, vertical = 12.dp),
         )
     }

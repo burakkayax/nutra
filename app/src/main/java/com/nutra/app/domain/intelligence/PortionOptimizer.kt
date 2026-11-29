@@ -2,6 +2,7 @@ package com.nutra.app.domain.intelligence
 
 import com.nutra.app.domain.model.FoodItem
 import com.nutra.app.domain.model.ServingUnitLabels
+import com.nutra.app.domain.usecase.TurkishTextNormalizer
 import javax.inject.Inject
 import kotlin.math.abs
 import kotlin.math.max
@@ -20,7 +21,7 @@ class PortionOptimizer @Inject constructor() {
         const val COORDINATE_DESCENT_ITERS = 24
         val CLEAN_UNIT_MULTIPLIERS = floatArrayOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 2.5f, 3f, 4f)
         val INDIVISIBLE_PACKAGED_MULTIPLIERS = floatArrayOf(0.5f, 1f, 2f)
-        val INDIVISIBLE_UNIT_KEYWORDS = arrayOf("paket", "şişe", "sise", "kutu", "ambalaj", "bar")
+        val INDIVISIBLE_UNIT_WORD_TOKENS = arrayOf(" paket ", " sise ", " kutu ", " ambalaj ", " bar ")
     }
 
     fun optimizePortions(
@@ -269,8 +270,8 @@ class PortionOptimizer @Inject constructor() {
         // When user explicitly adjusts grams manually (preferHouseholdSnap == false), only use a household unit if it matches nearly exactly (<= 1.5%)
         // so manual +/- clicks never snap back to the previous weight.
         val snapTolerance = if (preferHouseholdSnap) 0.08f else 0.015f
-        val lowerUnitLabel = food.defaultUnitLabel.lowercase()
-        val isIndivisiblePackaged = INDIVISIBLE_UNIT_KEYWORDS.any { lowerUnitLabel.contains(it) }
+        val paddedNormUnitLabel = " ${TurkishTextNormalizer.normalize(food.defaultUnitLabel)} "
+        val isIndivisiblePackaged = INDIVISIBLE_UNIT_WORD_TOKENS.any { paddedNormUnitLabel.contains(it) }
         val allowedMultipliers = if (isIndivisiblePackaged) INDIVISIBLE_PACKAGED_MULTIPLIERS else CLEAN_UNIT_MULTIPLIERS
         if (!isRawDefault && defGrams.isFinite() && defGrams >= 10f && defGrams <= 350f) {
             var bestMult: Float? = null

@@ -40,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -57,7 +58,6 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 
 /**
@@ -164,8 +164,8 @@ private fun Modifier.headerScaleCollapse(
     }
 
 /**
- * Sticky, smoothly collapsing top screen header bar with a unified 97% opaque backdrop
- * covering both the device status bar and the header without any bottom hairline.
+ * Sticky, smoothly collapsing top screen header bar with a 100% opaque backdrop
+ * covering both the device status bar and header, plus a subtle hairline divider when scrolled.
  * Defers [collapseFractionState] reads into layout/draw phases so scrolling causes zero recompositions.
  */
 @Composable
@@ -180,6 +180,7 @@ fun NutraStickyScreenHeader(
     onHeaderHeightMeasured: ((Dp) -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
     bottomContent: (@Composable ColumnScope.() -> Unit)? = null,
+    fullBleedBottomContent: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     val colors = NutraTheme.colors
     val layoutDirection = LocalLayoutDirection.current
@@ -203,9 +204,17 @@ fun NutraStickyScreenHeader(
                 },
             )
             .drawBehind {
-                // Unified 97% opaque backdrop covering both the device status bar and the top bar,
-                // with no bottom hairline or dark fade strip.
-                drawRect(color = colors.background.copy(alpha = 0.97f))
+                drawRect(color = colors.background)
+                val dividerAlpha = ((collapseFractionState.value - 0.05f) / 0.25f).coerceIn(0f, 1f)
+                if (dividerAlpha > 0.01f) {
+                    val strokePx = 1.dp.toPx()
+                    drawLine(
+                        color = colors.divider.copy(alpha = dividerAlpha * 0.9f),
+                        start = Offset(0f, size.height - strokePx / 2f),
+                        end = Offset(size.width, size.height - strokePx / 2f),
+                        strokeWidth = strokePx,
+                    )
+                }
             },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -214,10 +223,6 @@ fun NutraStickyScreenHeader(
                 .widthIn(max = NutraContentMaxWidth)
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(
-                    start = horizontalPadding.calculateStartPadding(layoutDirection),
-                    end = horizontalPadding.calculateEndPadding(layoutDirection),
-                )
                 .layout { measurable, constraints ->
                     val fraction = if (isSubScreen) 0f else collapseFractionState.value.coerceIn(0f, 1f)
                     val topPadPx = (if (isSubScreen) 14.dp else (24f - 12f * fraction).dp).roundToPx()
@@ -228,16 +233,28 @@ fun NutraStickyScreenHeader(
                     }
                 },
         ) {
-            NutraScreenHeader(
-                title = title,
-                eyebrow = eyebrow,
-                eyebrowColor = eyebrowColor,
-                onNavigateBack = onNavigateBack,
-                collapseFractionState = if (isSubScreen) null else collapseFractionState,
-                actions = actions,
-            )
-            if (bottomContent != null) {
-                bottomContent()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        start = horizontalPadding.calculateStartPadding(layoutDirection),
+                        end = horizontalPadding.calculateEndPadding(layoutDirection),
+                    ),
+            ) {
+                NutraScreenHeader(
+                    title = title,
+                    eyebrow = eyebrow,
+                    eyebrowColor = eyebrowColor,
+                    onNavigateBack = onNavigateBack,
+                    collapseFractionState = if (isSubScreen) null else collapseFractionState,
+                    actions = actions,
+                )
+                if (bottomContent != null) {
+                    bottomContent()
+                }
+            }
+            if (fullBleedBottomContent != null) {
+                fullBleedBottomContent()
             }
         }
     }
@@ -257,24 +274,14 @@ fun NutraScreenHeader(
     collapseFractionState: State<Float>? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
+    val colors = NutraTheme.colors
+    val typography = NutraTheme.typography
     val isSubScreen = onNavigateBack != null
     val fractionProvider: () -> Float = {
         if (isSubScreen) 0f else (collapseFractionState?.value ?: collapseFraction).coerceIn(0f, 1f)
     }
-    val baseEyebrowStyle = remember(isSubScreen) {
-        if (isSubScreen) {
-            DefaultNutraTypography.caption.copy(fontSize = 12.8.sp, lineHeight = 16.sp)
-        } else {
-            DefaultNutraTypography.body
-        }
-    }
-    val baseTitleStyle = remember(isSubScreen) {
-        if (isSubScreen) {
-            DefaultNutraTypography.titleLarge.copy(fontSize = 21.4.sp, lineHeight = 25.5.sp, letterSpacing = (-0.45).sp)
-        } else {
-            DefaultNutraTypography.titleLarge.copy(fontSize = 30.sp, lineHeight = 36.sp)
-        }
-    }
+    val baseEyebrowStyle = if (isSubScreen) typography.bodySmall else typography.body
+    val baseTitleStyle = if (isSubScreen) typography.titleMedium else typography.titleLarge
 
     Row(
         modifier = modifier.fillMaxWidth(),
@@ -290,6 +297,8 @@ fun NutraScreenHeader(
                     onClick = onNavigateBack,
                     size = 44.dp,
                     iconSize = 20.dp,
+                    containerColor = if (colors.isDark) colors.surfaceMuted else colors.surface,
+                    borderColor = if (colors.isDark) null else colors.divider,
                 )
             }
         }

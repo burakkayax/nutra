@@ -257,6 +257,9 @@ interface NutraDao {
     @Query("SELECT * FROM metabolism_snapshots ORDER BY dateIso ASC")
     fun observeMetabolismSnapshots(): Flow<List<MetabolismSnapshotEntity>>
 
+    @Query("SELECT * FROM metabolism_snapshots ORDER BY dateIso ASC")
+    suspend fun getAllMetabolismSnapshotsSnapshot(): List<MetabolismSnapshotEntity>
+
     @Query("SELECT * FROM metabolism_snapshots ORDER BY dateIso DESC LIMIT 1")
     suspend fun getLatestMetabolismSnapshot(): MetabolismSnapshotEntity?
 

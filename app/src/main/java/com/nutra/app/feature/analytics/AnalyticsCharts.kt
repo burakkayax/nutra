@@ -1,6 +1,8 @@
 package com.nutra.app.feature.analytics
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -13,6 +15,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -74,6 +78,7 @@ private val WaterValueProvider: (DailyAnalyticsPoint) -> Int = { it.waterMl }
 
 private val BarTargetDashEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun HapticScrubbingCalorieChartCard(
     points: ImmutableList<DailyAnalyticsPoint>,
@@ -159,12 +164,12 @@ internal fun HapticScrubbingCalorieChartCard(
             onScrub = onScrub,
         )
 
-        Row(
+        FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             LegendItem(color = colors.accent, text = "Hedef içi", isDot = true)
             LegendItem(color = colors.warning, text = "Hedef fazlası", isDot = true)
@@ -240,6 +245,7 @@ private fun CalorieChartHeader(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun HapticScrubbingWaterChartCard(
     points: ImmutableList<DailyAnalyticsPoint>,
@@ -316,12 +322,12 @@ internal fun HapticScrubbingWaterChartCard(
             onScrub = onScrub,
         )
 
-        Row(
+        FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             LegendItem(color = colors.water, text = "Tüketilen", isDot = true)
             LegendItem(color = colors.textTertiary, text = "Hedef", isDashed = true)
@@ -414,11 +420,15 @@ private fun HapticScrubbingBarChart(
     onScrub: (Int?) -> Unit,
 ) {
     val colors = NutraTheme.colors
+    val reducedMotion = NutraTheme.reducedMotion
     val latestOnReveal by rememberUpdatedState(onRevealRangeAnimated)
-    val alreadyRevealedForRange = lastAnimatedRange == selectedRange
+    val alreadyRevealedForRange = lastAnimatedRange == selectedRange || reducedMotion
     val barGrowth = remember { Animatable(if (alreadyRevealedForRange) 1f else 0.35f) }
-    LaunchedEffect(selectedRange) {
-        if (lastAnimatedRange != selectedRange) {
+    LaunchedEffect(selectedRange, reducedMotion) {
+        if (reducedMotion) {
+            barGrowth.snapTo(1f)
+            latestOnReveal(selectedRange)
+        } else if (lastAnimatedRange != selectedRange) {
             barGrowth.snapTo(0.35f)
             barGrowth.animateTo(1f, tween(durationMillis = 240, easing = FastOutSlowInEasing))
             latestOnReveal(selectedRange)
@@ -487,21 +497,28 @@ private fun BarChartXAxis(
     targetSummaryText: String,
 ) {
     val colors = NutraTheme.colors
+    val reducedMotion = NutraTheme.reducedMotion
     val scrubbedIndex = scrubbedIndexState.value
     val activePoint = scrubbedIndex?.let { points.getOrNull(it) }
 
     AnimatedContent(
         targetState = selectedRange,
-        transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+        transitionSpec = {
+            if (reducedMotion) {
+                EnterTransition.None togetherWith ExitTransition.None
+            } else {
+                fadeIn(tween(180)) togetherWith fadeOut(tween(120))
+            }
+        },
         label = "barChartXAxis",
     ) { range ->
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            if (range == AnalyticsRangeOption.DAYS_7 && points.size <= 7) {
+        if (range == AnalyticsRangeOption.DAYS_7 && points.size <= 7) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
                 points.forEachIndexed { index, pt ->
                     val isActive = scrubbedIndex == index
                     Text(
@@ -512,29 +529,42 @@ private fun BarChartXAxis(
                         modifier = Modifier.weight(1f),
                     )
                 }
-            } else {
+            }
+        } else {
+            val isFirstScrubbed = scrubbedIndex == 0
+            val isLastScrubbed = points.isNotEmpty() && scrubbedIndex == points.lastIndex
+            val showCenterScrubbed = scrubbedIndex != null && activePoint != null && !isFirstScrubbed && !isLastScrubbed
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp),
+            ) {
                 Text(
                     text = NutraFormatters.formatShortDate(points.firstOrNull()?.dateIso, todayIso),
-                    style = NutraTheme.typography.caption,
-                    color = colors.textTertiary,
+                    style = if (isFirstScrubbed) NutraTheme.typography.labelSmall else NutraTheme.typography.caption,
+                    color = if (isFirstScrubbed) colors.textPrimary else colors.textTertiary,
+                    modifier = Modifier.align(Alignment.CenterStart),
                 )
-                if (scrubbedIndex != null && activePoint != null) {
+                if (showCenterScrubbed) {
                     Text(
                         text = NutraFormatters.formatShortDate(activePoint.dateIso, todayIso),
                         style = NutraTheme.typography.labelSmall,
                         color = colors.textPrimary,
+                        modifier = Modifier.align(Alignment.Center),
                     )
-                } else {
+                } else if (scrubbedIndex == null) {
                     Text(
                         text = targetSummaryText,
                         style = NutraTheme.typography.caption,
                         color = colors.textTertiary,
+                        modifier = Modifier.align(Alignment.Center),
                     )
                 }
                 Text(
                     text = NutraFormatters.formatShortDate(points.lastOrNull()?.dateIso, todayIso),
-                    style = NutraTheme.typography.caption,
-                    color = colors.textTertiary,
+                    style = if (isLastScrubbed) NutraTheme.typography.labelSmall else NutraTheme.typography.caption,
+                    color = if (isLastScrubbed) colors.textPrimary else colors.textTertiary,
+                    modifier = Modifier.align(Alignment.CenterEnd),
                 )
             }
         }
@@ -628,7 +658,13 @@ private fun BarChartCanvas(
                 val labelPadY = 2.dp.toPx()
                 val labelBgW = measuredTarget.size.width + labelPadX * 2f
                 val labelBgH = measuredTarget.size.height + labelPadY * 2f
-                val labelBgTop = (targetY - labelBgH - 3.dp.toPx()).coerceAtLeast(0f)
+                val labelGap = 3.dp.toPx()
+                val rawAboveTop = targetY - labelBgH - labelGap
+                val labelBgTop = if (rawAboveTop >= 0f) {
+                    rawAboveTop
+                } else {
+                    (targetY + labelGap).coerceAtMost((size.height - labelBgH).coerceAtLeast(0f))
+                }
                 val labelBgLeft = (size.width - labelBgW).coerceAtLeast(0f)
                 val labelBgCorner = CornerRadius(labelBgH / 2f, labelBgH / 2f)
                 val labelBgColor = colors.surface.copy(alpha = 0.88f)
@@ -637,8 +673,8 @@ private fun BarChartCanvas(
 
                 val barX = FloatArray(count)
                 val targetHeights = FloatArray(count)
-                val activeColors = Array(count) { Color.Transparent }
-                val dimmedColors = Array(count) { Color.Transparent }
+                val activeColorBits = LongArray(count)
+                val dimmedColorBits = LongArray(count)
                 val overFlags = BooleanArray(count)
                 for (index in 0 until count) {
                     val pt = points[index]
@@ -650,8 +686,8 @@ private fun BarChartCanvas(
                         0f
                     }
                     val baseColor = barColorProvider(pt)
-                    activeColors[index] = baseColor
-                    dimmedColors[index] = baseColor.copy(alpha = 0.28f)
+                    activeColorBits[index] = baseColor.value.toLong()
+                    dimmedColorBits[index] = baseColor.copy(alpha = 0.28f).value.toLong()
                     overFlags[index] = isOverGoalProvider(pt)
                 }
 
@@ -677,7 +713,7 @@ private fun BarChartCanvas(
                         val isSelected = activeIdx == null || activeIdx == index
                         val topY = size.height - rawHeight
                         drawRoundRect(
-                            color = if (isSelected) activeColors[index] else dimmedColors[index],
+                            color = Color((if (isSelected) activeColorBits[index] else dimmedColorBits[index]).toULong()),
                             topLeft = Offset(barX[index], topY),
                             size = Size(barWidth, rawHeight),
                             cornerRadius = corner,

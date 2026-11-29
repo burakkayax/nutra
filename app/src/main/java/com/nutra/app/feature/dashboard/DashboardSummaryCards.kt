@@ -1,6 +1,7 @@
 package com.nutra.app.feature.dashboard
 
 import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -90,11 +91,12 @@ internal fun HeroNutritionCard(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(
                     modifier = Modifier.weight(1f),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                    horizontalAlignment = Alignment.Start,
                 ) {
                     AnimatedHeroDeltaText(
                         deltaCalories = deltaCalories,
@@ -116,7 +118,7 @@ internal fun HeroNutritionCard(
 
                 Column(
                     modifier = Modifier.weight(1f),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                    horizontalAlignment = Alignment.Start,
                 ) {
                     AnimatedHeroPercentText(
                         consumedCalories = consumedCalories,
@@ -167,9 +169,10 @@ private fun AnimatedHeroCalorieText(
     consumedCalories: Int,
     modifier: Modifier = Modifier,
 ) {
+    val reducedMotion = NutraTheme.reducedMotion
     val animatedConsumed by animateIntAsState(
         targetValue = consumedCalories,
-        animationSpec = tween(240),
+        animationSpec = if (reducedMotion) snap() else tween(240),
         label = "heroCalories",
     )
     Text(
@@ -185,9 +188,10 @@ private fun AnimatedHeroDeltaText(
     deltaCalories: Int,
     isOver: Boolean,
 ) {
+    val reducedMotion = NutraTheme.reducedMotion
     val animatedDelta by animateIntAsState(
         targetValue = deltaCalories,
-        animationSpec = tween(240),
+        animationSpec = if (reducedMotion) snap() else tween(240),
         label = "heroDelta",
     )
     Text(
@@ -202,9 +206,10 @@ private fun AnimatedHeroPercentText(
     consumedCalories: Int,
     safeTarget: Int,
 ) {
+    val reducedMotion = NutraTheme.reducedMotion
     val animatedConsumed by animateIntAsState(
         targetValue = consumedCalories,
-        animationSpec = tween(240),
+        animationSpec = if (reducedMotion) snap() else tween(240),
         label = "heroPercent",
     )
     val completionPercent = ((animatedConsumed.toFloat() / safeTarget) * 100f).roundToInt()

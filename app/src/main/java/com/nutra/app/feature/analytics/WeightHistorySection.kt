@@ -1,6 +1,7 @@
 package com.nutra.app.feature.analytics
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -10,6 +11,8 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,6 +32,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
@@ -214,6 +218,7 @@ private fun buildMonotoneCubicPath(points: List<Offset>): Path = Path().apply {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun WeightTrendBezierCard(
     points: ImmutableList<WeightTrendPoint>,
@@ -389,12 +394,12 @@ internal fun WeightTrendBezierCard(
                         scrubbedIndexState = scrubbedIndexState,
                     )
 
-                    Row(
+                    FlowRow(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         LegendItem(
                             color = colors.accent,
@@ -552,30 +557,38 @@ private fun WeightTrendXAxis(
     val colors = NutraTheme.colors
     val scrubbedIndex = scrubbedIndexState.value
     val activePoint = scrubbedIndex?.let { points.getOrNull(it) } ?: points.last()
+    val isFirstScrubbed = scrubbedIndex == 0
+    val isLastScrubbed = scrubbedIndex == points.lastIndex
+    val showCenterScrubbed = scrubbedIndex != null && !isFirstScrubbed && !isLastScrubbed
 
-    Row(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 8.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = NutraFormatters.formatShortDate(points.first().dateIso, todayIso),
-            style = NutraTheme.typography.caption,
-            color = colors.textTertiary,
+            style = if (isFirstScrubbed) NutraTheme.typography.labelSmall else NutraTheme.typography.caption,
+            color = if (isFirstScrubbed) colors.textPrimary else colors.textTertiary,
+            modifier = Modifier.align(Alignment.CenterStart),
         )
-        if (scrubbedIndex != null) {
+        if (showCenterScrubbed) {
             Text(
                 text = NutraFormatters.formatShortDate(activePoint.dateIso, todayIso),
                 style = NutraTheme.typography.labelSmall,
                 color = colors.textPrimary,
+                modifier = Modifier.align(Alignment.Center),
             )
         }
         Text(
             text = NutraFormatters.formatShortDate(points.last().dateIso, todayIso),
-            style = NutraTheme.typography.caption,
-            color = if (scrubbedIndex == null) colors.textSecondary else colors.textTertiary,
+            style = if (isLastScrubbed) NutraTheme.typography.labelSmall else NutraTheme.typography.caption,
+            color = when {
+                isLastScrubbed -> colors.textPrimary
+                scrubbedIndex == null -> colors.textSecondary
+                else -> colors.textTertiary
+            },
+            modifier = Modifier.align(Alignment.CenterEnd),
         )
     }
 }
@@ -802,11 +815,12 @@ internal fun LogWeightDialog(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            val reducedMotion = NutraTheme.reducedMotion
             val weightPillInteraction = remember { MutableInteractionSource() }
             val isWeightPillPressed by weightPillInteraction.collectIsPressedAsState()
             val weightPillScaleState = animateFloatAsState(
-                targetValue = if (isWeightPillPressed) 0.97f else 1f,
-                animationSpec = WeightPillPressSpring,
+                targetValue = if (isWeightPillPressed && !reducedMotion) 0.97f else 1f,
+                animationSpec = if (reducedMotion) snap() else WeightPillPressSpring,
                 label = "weightPillPressScale",
             )
             Surface(
@@ -864,8 +878,8 @@ internal fun LogWeightDialog(
                     val offsetInteraction = remember { MutableInteractionSource() }
                     val isOffsetPressed by offsetInteraction.collectIsPressedAsState()
                     val offsetScaleState = animateFloatAsState(
-                        targetValue = if (isOffsetPressed) 0.97f else 1f,
-                        animationSpec = WeightPillPressSpring,
+                        targetValue = if (isOffsetPressed && !reducedMotion) 0.97f else 1f,
+                        animationSpec = if (reducedMotion) snap() else WeightPillPressSpring,
                         label = "weightOffsetPressScale",
                     )
                     Surface(
@@ -919,18 +933,24 @@ internal fun LogWeightDialog(
                     size = NutraButtonSize.Small.height,
                     containerColor = colors.surfaceMuted,
                 )
-                Text(
-                    text = "0,1 kg · dokunarak yaz",
-                    style = NutraTheme.typography.caption,
-                    color = colors.textSecondary,
+                Box(
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .heightIn(min = 48.dp)
                         .clip(NutraTheme.shapes.pill)
                         .clickable(role = Role.Button, onClickLabel = "Kilo değerini yaz") {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             showManualInput = true
                         }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                )
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "0,1 kg · dokunarak yaz",
+                        style = NutraTheme.typography.caption,
+                        color = colors.textSecondary,
+                    )
+                }
                 NutraStepperButton(
                     icon = Icons.Rounded.Add,
                     contentDescription = "0,1 kg artır",

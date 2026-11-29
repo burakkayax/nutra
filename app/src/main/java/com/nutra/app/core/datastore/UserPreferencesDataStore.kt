@@ -3,9 +3,12 @@ package com.nutra.app.core.datastore
 import android.app.UiModeManager
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -23,9 +26,11 @@ import com.nutra.app.domain.usecase.TurkishTextNormalizer
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -34,8 +39,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.withContext
@@ -45,7 +52,10 @@ import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 
-private val Context.nutraDataStore: DataStore<Preferences> by preferencesDataStore(name = "nutra_preferences")
+private val Context.nutraDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "nutra_preferences",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+)
 
 internal const val MAX_EXCLUDED_KEYWORDS = 40
 
@@ -128,35 +138,47 @@ open class UserPreferencesDataStore internal constructor(
     @Volatile
     private var lastKnownGoodProfile: UserProfile? = null
 
-    private val sharedProfileFlow: SharedFlow<UserProfile> = dataStore.data
-        .retryWhen { cause, attempt ->
-            if (cause is IOException && attempt < 3L) {
-                delay(120L * (1L shl attempt.toInt()))
-                true
-            } else {
-                false
-            }
-        }
-        .map { prefs -> parseUserProfile(prefs) }
-        .onEach { profile ->
-            lastKnownGoodProfile = profile
-            _storageState.value = ProfileStorageState.Loaded(profile)
-        }
-        .catch { exception ->
-            if (exception is IOException) {
-                val cached = lastKnownGoodProfile
-                if (cached != null) {
-                    // Never downgrade an already loaded user back to onboarding on a transient I/O blip
-                    _storageState.value = ProfileStorageState.Loaded(cached)
-                    emit(cached)
-                } else {
-                    _storageState.value = ProfileStorageState.ReadError(
-                        "Profil tercihleri okunamadı. Depolama alanını kontrol edip tekrar dene.",
-                    )
+    @Volatile
+    private var upstreamDisconnected: Boolean = false
+
+    private val retryTrigger = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val sharedProfileFlow: SharedFlow<UserProfile> = retryTrigger
+        .onStart { emit(Unit) }
+        .flatMapLatest {
+            dataStore.data
+                .retryWhen { cause, attempt ->
+                    if (cause is IOException && attempt < 3L) {
+                        delay(120L * (1L shl attempt.toInt()))
+                        true
+                    } else {
+                        false
+                    }
                 }
-            } else {
-                throw exception
-            }
+                .map { prefs -> parseUserProfile(prefs) }
+                .onEach { profile ->
+                    upstreamDisconnected = false
+                    lastKnownGoodProfile = profile
+                    _storageState.value = ProfileStorageState.Loaded(profile)
+                }
+                .catch { exception ->
+                    if (exception is IOException) {
+                        upstreamDisconnected = true
+                        val cached = lastKnownGoodProfile
+                        if (cached != null) {
+                            // Never downgrade an already loaded user back to onboarding on a transient I/O blip
+                            _storageState.value = ProfileStorageState.Loaded(cached)
+                            emit(cached)
+                        } else {
+                            _storageState.value = ProfileStorageState.ReadError(
+                                "Profil tercihleri okunamadı. Depolama alanını kontrol edip tekrar dene.",
+                            )
+                        }
+                    } else {
+                        throw exception
+                    }
+                }
         }
         .distinctUntilChanged()
         .shareIn(
@@ -173,9 +195,19 @@ open class UserPreferencesDataStore internal constructor(
         val prefs = dataStore.data.first()
         val parsed = parseUserProfile(prefs)
         lastKnownGoodProfile = parsed
+        upstreamDisconnected = false
         _storageState.value = ProfileStorageState.Loaded(parsed)
+        retryTrigger.tryEmit(Unit)
         true
     }.getOrDefault(false)
+
+    private suspend fun editPreferences(transform: suspend (MutablePreferences) -> Unit) {
+        dataStore.edit(transform)
+        if (upstreamDisconnected) {
+            upstreamDisconnected = false
+            retryTrigger.tryEmit(Unit)
+        }
+    }
 
     private fun parseUserProfile(prefs: Preferences): UserProfile {
         val sex = prefs[Keys.SEX]?.let { SEX_BY_NAME[it] } ?: BiologicalSex.MALE
@@ -233,7 +265,7 @@ open class UserPreferencesDataStore internal constructor(
 
     suspend fun saveOnboardingProfile(profile: UserProfile) {
         val safeGoals = sanitizeMacroGoals(profile.goals)
-        dataStore.edit { prefs ->
+        editPreferences { prefs ->
             prefs[Keys.SEX] = profile.sex.name
             prefs[Keys.AGE] = profile.age.coerceIn(14, 100)
             prefs[Keys.HEIGHT_CM] = profile.heightCm.coerceIn(120, 230)
@@ -252,7 +284,7 @@ open class UserPreferencesDataStore internal constructor(
 
     suspend fun updateGoals(goals: MacroGoals) {
         val safeGoals = sanitizeMacroGoals(goals)
-        dataStore.edit { prefs ->
+        editPreferences { prefs ->
             prefs[Keys.GOAL_CALORIES] = safeGoals.calories
             prefs[Keys.GOAL_PROTEIN] = safeGoals.proteinGrams
             prefs[Keys.GOAL_CARBS] = safeGoals.carbsGrams
@@ -263,7 +295,7 @@ open class UserPreferencesDataStore internal constructor(
 
     suspend fun updateGoalsAndAdaptiveReview(goals: MacroGoals, reviewDateIso: String) {
         val safeGoals = sanitizeMacroGoals(goals)
-        dataStore.edit { prefs ->
+        editPreferences { prefs ->
             prefs[Keys.GOAL_CALORIES] = safeGoals.calories
             prefs[Keys.GOAL_PROTEIN] = safeGoals.proteinGrams
             prefs[Keys.GOAL_CARBS] = safeGoals.carbsGrams
@@ -275,7 +307,7 @@ open class UserPreferencesDataStore internal constructor(
 
     suspend fun updateCurrentWeight(weightKg: Float) {
         val safeWeight = sanitizeWeightKg(weightKg)
-        dataStore.edit { prefs ->
+        editPreferences { prefs ->
             prefs[Keys.CURRENT_WEIGHT_KG] = safeWeight
         }
     }
@@ -292,7 +324,7 @@ open class UserPreferencesDataStore internal constructor(
     ) {
         val safeCurrentWeight = sanitizeWeightKg(currentWeightKg)
         val safeTargetWeight = sanitizeWeightKg(targetWeightKg)
-        dataStore.edit { prefs ->
+        editPreferences { prefs ->
             prefs[Keys.SEX] = sex.name
             prefs[Keys.AGE] = age.coerceIn(14, 100)
             prefs[Keys.HEIGHT_CM] = heightCm.coerceIn(120, 230)
@@ -329,7 +361,7 @@ open class UserPreferencesDataStore internal constructor(
     }
 
     suspend fun updateAppearance(themePreference: ThemePreference, useDynamicColor: Boolean) {
-        dataStore.edit { prefs ->
+        editPreferences { prefs ->
             prefs[Keys.THEME_PREFERENCE] = themePreference.name
             prefs[Keys.USE_DYNAMIC_COLOR] = useDynamicColor
         }
@@ -344,7 +376,7 @@ open class UserPreferencesDataStore internal constructor(
             fatGrams = profile.goals.fatGrams.coerceIn(20, 250),
             waterMl = profile.goals.waterMl.coerceIn(1000, 7000),
         )
-        dataStore.edit { prefs ->
+        editPreferences { prefs ->
             prefs[Keys.SEX] = profile.sex.name
             prefs[Keys.AGE] = profile.age.coerceIn(14, 100)
             prefs[Keys.HEIGHT_CM] = profile.heightCm.coerceIn(120, 230)
@@ -382,19 +414,19 @@ open class UserPreferencesDataStore internal constructor(
 
     suspend fun updateDietaryProfile(dietaryProfile: DietaryProfile) {
         val sanitized = sanitizeDietaryProfile(dietaryProfile)
-        dataStore.edit { prefs ->
+        editPreferences { prefs ->
             prefs[Keys.DIETARY_PROFILE_JSON] = prefsJson.encodeToString(sanitized)
         }
     }
 
     suspend fun updateAdaptiveMetabolismEnabled(enabled: Boolean) {
-        dataStore.edit { prefs ->
+        editPreferences { prefs ->
             prefs[Keys.ADAPTIVE_METABOLISM_ENABLED] = enabled
         }
     }
 
     suspend fun recordAdaptiveReviewDate(dateIso: String) {
-        dataStore.edit { prefs ->
+        editPreferences { prefs ->
             prefs[Keys.LAST_ADAPTIVE_REVIEW_DATE_ISO] = dateIso
         }
     }
@@ -406,7 +438,7 @@ open class UserPreferencesDataStore internal constructor(
 
     suspend fun updateWaterReminder(settings: WaterReminderSettings) {
         val safe = WaterReminderScheduleCalculator.sanitize(settings)
-        dataStore.edit { prefs ->
+        editPreferences { prefs ->
             prefs[Keys.WATER_REMINDER_ENABLED] = safe.enabled
             prefs[Keys.WATER_REMINDER_INTERVAL_MINUTES] = safe.intervalMinutes
             prefs[Keys.WATER_REMINDER_START_HOUR] = safe.startHour

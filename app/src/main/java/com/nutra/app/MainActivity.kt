@@ -14,6 +14,7 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -123,6 +124,7 @@ import com.nutra.app.core.designsystem.rememberInlinePredictiveBackState
 import com.nutra.app.core.designsystem.rememberPredictiveBackOverlayState
 import com.nutra.app.core.designsystem.resolveIsDark
 import com.nutra.app.domain.model.ThemePreference
+import com.nutra.app.feature.analytics.AnalyticsFeedbackScope
 import com.nutra.app.feature.analytics.AnalyticsScreen
 import com.nutra.app.feature.analytics.AnalyticsViewModel
 import com.nutra.app.feature.analytics.WeightHistoryScreen
@@ -137,6 +139,7 @@ import com.nutra.app.feature.onboarding.OnboardingViewModel
 import com.nutra.app.feature.profile.DailyGoalsScreen
 import com.nutra.app.feature.profile.DietaryPreferencesScreen
 import com.nutra.app.feature.profile.EditBodyProfileScreen
+import com.nutra.app.feature.profile.ProfileFeedbackScope
 import com.nutra.app.feature.profile.ProfileScreen
 import com.nutra.app.feature.profile.ProfileViewModel
 import com.nutra.app.feature.profile.WaterReminderScreen
@@ -718,11 +721,25 @@ fun NutraAppRoot(
                                     MetabolismDetailScreen(
                                         analysis = currentAnalysis,
                                         onNavigateBack = { activeOverlay = null },
-                                        onApproveProposal = analyticsViewModel::approveCalorieProposal,
-                                        onDismissProposal = analyticsViewModel::dismissCalorieProposal,
+                                        onApproveProposal = { proposal ->
+                                            analyticsViewModel.approveCalorieProposal(
+                                                proposal = proposal,
+                                                scope = AnalyticsFeedbackScope.METABOLISM_DETAIL,
+                                            )
+                                        },
+                                        onDismissProposal = {
+                                            analyticsViewModel.dismissCalorieProposal(
+                                                scope = AnalyticsFeedbackScope.METABOLISM_DETAIL,
+                                            )
+                                        },
                                         feedbackMessage = metabolismFeedback.first,
                                         feedbackEventId = metabolismFeedback.second,
-                                        onClearFeedback = analyticsViewModel::clearFeedback,
+                                        onClearFeedback = {
+                                            analyticsViewModel.clearFeedback(
+                                                scope = AnalyticsFeedbackScope.METABOLISM_DETAIL,
+                                                eventId = metabolismFeedback.second,
+                                            )
+                                        },
                                     )
                                 } else {
                                     MetabolismDetailLoadingScreen(
@@ -735,7 +752,7 @@ fun NutraAppRoot(
                                 val analyticsViewModel: AnalyticsViewModel = viewModel()
                                 val analyticsState by analyticsViewModel.uiState.collectAsStateWithLifecycle()
                                 val allEntries by analyticsViewModel.allWeightEntries.collectAsStateWithLifecycle()
-                                val weightFeedback by analyticsViewModel.metabolismFeedback.collectAsStateWithLifecycle()
+                                val weightFeedback by analyticsViewModel.weightHistoryFeedback.collectAsStateWithLifecycle()
                                 val immutableEntries = remember(allEntries) { allEntries.toImmutableList() }
                                 val latestWeight = analyticsState.latestRecordedWeightKg
                                     ?: analyticsState.profile.currentWeightKg
@@ -746,12 +763,33 @@ fun NutraAppRoot(
                                     latestWeightKg = latestWeight,
                                     goalType = analyticsState.profile.goalType,
                                     onNavigateBack = { activeOverlay = null },
-                                    onAddWeight = analyticsViewModel::logNewWeight,
-                                    onEditWeightEntry = analyticsViewModel::updateWeightEntry,
-                                    onDeleteWeightEntry = analyticsViewModel::deleteWeightEntry,
+                                    onAddWeight = { weight ->
+                                        analyticsViewModel.logNewWeight(
+                                            weightKg = weight,
+                                            scope = AnalyticsFeedbackScope.WEIGHT_HISTORY,
+                                        )
+                                    },
+                                    onEditWeightEntry = { entry, weight ->
+                                        analyticsViewModel.updateWeightEntry(
+                                            entry = entry,
+                                            newWeightKg = weight,
+                                            scope = AnalyticsFeedbackScope.WEIGHT_HISTORY,
+                                        )
+                                    },
+                                    onDeleteWeightEntry = { entry ->
+                                        analyticsViewModel.deleteWeightEntry(
+                                            entry = entry,
+                                            scope = AnalyticsFeedbackScope.WEIGHT_HISTORY,
+                                        )
+                                    },
                                     feedbackMessage = weightFeedback.first,
                                     feedbackEventId = weightFeedback.second,
-                                    onClearFeedback = analyticsViewModel::clearFeedback,
+                                    onClearFeedback = {
+                                        analyticsViewModel.clearFeedback(
+                                            scope = AnalyticsFeedbackScope.WEIGHT_HISTORY,
+                                            eventId = weightFeedback.second,
+                                        )
+                                    },
                                 )
                             }
 
@@ -796,6 +834,8 @@ fun NutraAppRoot(
                                 } else {
                                     val analyticsViewModel: AnalyticsViewModel = viewModel()
                                     val metabolismAnalysis by analyticsViewModel.metabolismAnalysis.collectAsStateWithLifecycle()
+                                    val dailyGoalsFeedback = profileState.feedback
+                                        ?.takeIf { it.scope == ProfileFeedbackScope.DAILY_GOALS }
                                     DailyGoalsScreen(
                                         profile = profileState.profile,
                                         onNavigateBack = { activeOverlay = null },
@@ -805,8 +845,10 @@ fun NutraAppRoot(
                                         metabolismAnalysis = metabolismAnalysis,
                                         onRecalculateMifflin = profileViewModel::recalculateWithMifflinStJeor,
                                         onUndoRecalculate = profileViewModel::undoRecalculateGoals,
-                                        feedback = profileState.feedback,
-                                        onClearFeedback = profileViewModel::clearFeedback,
+                                        feedback = dailyGoalsFeedback,
+                                        onClearFeedback = {
+                                            dailyGoalsFeedback?.eventId?.let(profileViewModel::clearFeedback)
+                                        },
                                     )
                                 }
                             }
@@ -824,6 +866,8 @@ fun NutraAppRoot(
                                     val immutableDislikedFoods = remember(profileState.dislikedFoods) {
                                         profileState.dislikedFoods.toImmutableList()
                                     }
+                                    val dietaryFeedback = profileState.feedback
+                                        ?.takeIf { it.scope == ProfileFeedbackScope.DIETARY_PREFERENCES }
                                     DietaryPreferencesScreen(
                                         profile = profileState.profile,
                                         dislikedFoods = immutableDislikedFoods,
@@ -831,8 +875,10 @@ fun NutraAppRoot(
                                         onDietaryProfileChange = profileViewModel::updateDietaryProfile,
                                         onAdaptiveMetabolismEnabledChange = profileViewModel::updateAdaptiveMetabolismEnabled,
                                         onRestoreDislikedFood = profileViewModel::restoreDislikedFood,
-                                        feedback = profileState.feedback,
-                                        onClearFeedback = profileViewModel::clearFeedback,
+                                        feedback = dietaryFeedback,
+                                        onClearFeedback = {
+                                            dietaryFeedback?.eventId?.let(profileViewModel::clearFeedback)
+                                        },
                                     )
                                 }
                             }
@@ -1033,9 +1079,10 @@ private fun NutraBottomBar(
     }
     val activePillColor = if (colors.isDark) colors.segmentThumb.copy(alpha = 0.65f) else colors.surfaceMuted
     val holdHighlightBase = colors.ink.copy(alpha = if (colors.isDark) 0.12f else 0.07f)
+    val reducedMotion = NutraTheme.reducedMotion
     val animatedIndexState = animateFloatAsState(
         targetValue = selectedTab.ordinal.toFloat(),
-        animationSpec = NavPillSpring,
+        animationSpec = if (reducedMotion) snap() else NavPillSpring,
         label = "navPillIndex",
     )
 
@@ -1054,7 +1101,6 @@ private fun NutraBottomBar(
                 .fillMaxWidth()
                 .heightIn(min = 64.dp)
                 .graphicsLayer {
-                    alpha = 0.97f
                     if (shadowElevation > 0.dp) {
                         this.shadowElevation = shadowElevation.toPx()
                         this.shape = pillShape
@@ -1124,14 +1170,15 @@ private fun NutraBottomBarItem(
         interactionSource = interactionSource,
         label = "navHoldAlpha",
     )
+    val reducedMotion = NutraTheme.reducedMotion
     val tint by animateColorAsState(
         targetValue = if (selected) selectedColor else unselectedColor,
-        animationSpec = tween(180),
+        animationSpec = if (reducedMotion) snap() else tween(180),
         label = "navTint",
     )
     val iconScaleState = animateFloatAsState(
-        targetValue = if (selected) 1.06f else 1f,
-        animationSpec = NavIconScaleSpring,
+        targetValue = if (selected && !reducedMotion) 1.06f else 1f,
+        animationSpec = if (reducedMotion) snap() else NavIconScaleSpring,
         label = "navIconScale",
     )
     Column(
