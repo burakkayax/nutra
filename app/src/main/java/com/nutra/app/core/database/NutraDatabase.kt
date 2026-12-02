@@ -12,8 +12,12 @@ import androidx.room.RoomDatabase
         GoalHistoryEntity::class,
         FoodFeedbackEntity::class,
         MetabolismSnapshotEntity::class,
+        SupplementDefinitionEntity::class,
+        SupplementLogEntity::class,
+        BloodLabSessionEntity::class,
+        BloodLabMeasurementEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = true,
 )
 abstract class NutraDatabase : RoomDatabase() {

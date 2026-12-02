@@ -71,6 +71,9 @@ class TurkishFoodCatalogIntegrityTest {
                 food.potassiumMgPer100g,
                 food.ironMgPer100g,
                 food.vitaminCMgPer100g,
+                food.magnesiumMgPer100g,
+                food.zincMgPer100g,
+                food.vitaminB12McgPer100g,
             )
             assertTrue("Invalid extended nutrient for ${food.catalogCode}", extendedValues.all { it.isFinite() && it >= 0f })
         }
@@ -163,6 +166,9 @@ class TurkishFoodCatalogIntegrityTest {
         assertEquals(tuna.potassiumMgPer100g, decoded.potassiumMgPer100g)
         assertEquals(tuna.ironMgPer100g, decoded.ironMgPer100g)
         assertEquals(tuna.vitaminCMgPer100g, decoded.vitaminCMgPer100g)
+        assertEquals(tuna.magnesiumMgPer100g, decoded.magnesiumMgPer100g)
+        assertEquals(tuna.zincMgPer100g, decoded.zincMgPer100g)
+        assertEquals(tuna.vitaminB12McgPer100g, decoded.vitaminB12McgPer100g)
         assertTrue(decoded.hasExtendedDetails)
 
         // Check scaled nutrient helper

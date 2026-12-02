@@ -172,6 +172,32 @@ object NutraFormatters {
         }.getOrDefault(dateIso)
     }
 
+    fun formatFullDate(dateIso: String?): String {
+        if (dateIso.isNullOrBlank()) return ""
+        return runCatching {
+            LocalDate.parse(dateIso).format(dateWithYearFormatter)
+        }.getOrDefault(dateIso)
+    }
+
+    fun formatNutrientAmount(value: Float, unit: String): String {
+        val safe = if (!value.isFinite() || value <= 0f) 0f else value
+        val formattedNumber = when {
+            unit == "IU" || (unit == "mg" && safe >= 100f) -> formatInt(safe.roundToInt())
+            unit == "mcg" && safe < 10f -> formatMacroGrams(safe)
+            unit == "mg" && safe >= 20f -> formatInt(safe.roundToInt())
+            else -> formatMacroGrams(safe)
+        }
+        return "$formattedNumber $unit"
+    }
+
+    fun formatBiomarkerValue(value: Float): String {
+        val safe = if (!value.isFinite() || value < 0f) 0f else value
+        return when {
+            safe >= 100f -> formatInt(safe.roundToInt())
+            else -> formatMacroGrams(safe)
+        }
+    }
+
     fun formatShortWeekday(dateIso: String): String {
         if (dateIso.isBlank()) return ""
         return formattedWeekdayCache[dateIso] ?: runCatching {

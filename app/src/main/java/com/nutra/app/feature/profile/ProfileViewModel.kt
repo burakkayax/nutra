@@ -184,6 +184,24 @@ class ProfileViewModel @Inject constructor(
         Triple(exporting, importing, report)
     }
 
+    val hasBloodLabSessions: StateFlow<Boolean> = nutritionRepository.observeBloodLabSessionCount()
+        .map { it > 0 }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(30_000),
+            initialValue = false,
+        )
+
+    val activeSupplementCount: StateFlow<Int> = nutritionRepository.observeActiveSupplementDefinitions()
+        .map { it.size }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(30_000),
+            initialValue = 0,
+        )
+
     private val dislikedFoodsFlow = nutritionRepository.observeFoodFeedback()
         .map { list ->
             list.filter { it.status == FoodFeedbackStatus.DISLIKED }
@@ -530,7 +548,17 @@ class ProfileViewModel @Inject constructor(
         }
     }
 
-    fun exportBackupToUri(contentResolver: ContentResolver, uri: Uri) {
+    fun showBloodLabCardOnAnalytics() {
+        viewModelScope.launch {
+            preferencesDataStore.updateHideBloodLabCardOnAnalytics(false)
+        }
+    }
+
+    fun exportBackupToUri(
+        contentResolver: ContentResolver,
+        uri: Uri,
+        includeBloodLabs: Boolean = true,
+    ) {
         if (isImportingBackupFlow.value || !isExportingBackupFlow.compareAndSet(false, true)) return
         viewModelScope.launch {
             try {
@@ -541,7 +569,7 @@ class ProfileViewModel @Inject constructor(
                         AppResult.Error("Yedek dosyası açılamadı")
                     } else {
                         stream.use { out ->
-                            nutritionRepository.exportBackupToStream(out)
+                            nutritionRepository.exportBackupToStream(out, includeBloodLabs = includeBloodLabs)
                         }
                     }
                 }

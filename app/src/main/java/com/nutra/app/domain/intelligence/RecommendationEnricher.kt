@@ -58,11 +58,7 @@ internal object RecommendationEnricher {
             if (known < totalCount) anyMissingData = true
             if (known > 0) {
                 val value = round1(sum.toFloat())
-                val formatted = if (type.unit == "mg") {
-                    "${NutraFormatters.formatInt(value.roundToInt())} mg"
-                } else {
-                    "${NutraFormatters.formatMacroGrams(value)} g"
-                }
+                val formatted = NutraFormatters.formatNutrientAmount(value, type.unit)
                 val contrib = MicronutrientContribution(
                     type = type,
                     amount = value,
@@ -82,6 +78,9 @@ internal object RecommendationEnricher {
         collect(MicronutrientType.POTASSIUM, 350f) { it.food.potassiumMgPer100g }
         collect(MicronutrientType.IRON, 1.5f) { it.food.ironMgPer100g }
         collect(MicronutrientType.VITAMIN_C, 15f) { it.food.vitaminCMgPer100g }
+        collect(MicronutrientType.MAGNESIUM, 45f) { it.food.magnesiumMgPer100g }
+        collect(MicronutrientType.ZINC, 1.5f) { it.food.zincMgPer100g }
+        collect(MicronutrientType.VITAMIN_B12, 0.5f) { it.food.vitaminB12McgPer100g }
         collect(MicronutrientType.SODIUM, 100f) { it.effectiveSodiumMgPer100g }
 
         displayCandidates.sortByDescending { contrib ->

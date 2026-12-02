@@ -72,18 +72,7 @@ enum class HabitMaturity {
     ESTABLISHED,
 }
 
-enum class MicronutrientType(
-    val title: String,
-    val unit: String,
-    val isUpperLimit: Boolean = false,
-) {
-    FIBER("Lif", "g", isUpperLimit = false),
-    SODIUM("Sodyum", "mg", isUpperLimit = true),
-    POTASSIUM("Potasyum", "mg", isUpperLimit = false),
-    CALCIUM("Kalsiyum", "mg", isUpperLimit = false),
-    IRON("Demir", "mg", isUpperLimit = false),
-    VITAMIN_C("C Vitamini", "mg", isUpperLimit = false),
-}
+typealias MicronutrientType = com.nutra.app.domain.model.MicronutrientType
 
 enum class NutrientSignalStatus {
     INSUFFICIENT_DATA,

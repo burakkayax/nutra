@@ -106,6 +106,7 @@ fun DashboardScreen(
     scrollToTopTrigger: Int = 0,
     intelligenceCardStateFlow: StateFlow<DashboardIntelligenceCardState?>? = null,
     onOpenIntelligenceStudio: (MealType?) -> Unit = {},
+    onOpenSupplementManager: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val reducedMotion = NutraTheme.reducedMotion
@@ -127,6 +128,7 @@ fun DashboardScreen(
                 scrollToTopTrigger = scrollToTopTrigger,
                 intelligenceCardStateFlow = intelligenceCardStateFlow,
                 onOpenIntelligenceStudio = onOpenIntelligenceStudio,
+                onOpenSupplementManager = onOpenSupplementManager,
             )
         }
     }
@@ -140,6 +142,7 @@ private fun DashboardLoadedContent(
     scrollToTopTrigger: Int,
     intelligenceCardStateFlow: StateFlow<DashboardIntelligenceCardState?>?,
     onOpenIntelligenceStudio: (MealType?) -> Unit,
+    onOpenSupplementManager: () -> Unit,
 ) {
     val haptic = LocalHapticFeedback.current
     val layoutDirection = LocalLayoutDirection.current
@@ -300,6 +303,19 @@ private fun DashboardLoadedContent(
                             onEdit = viewModel::openEditLoggedItem,
                             onDelete = onDeleteLoggedItem,
                             modifier = Modifier.animateItem(),
+                        )
+                    }
+                }
+            }
+
+            item(key = "supplement_checkin_slot", contentType = "supplement_checkin_slot") {
+                val supplements by viewModel.dailySupplements.collectAsStateWithLifecycle()
+                if (supplements.isNotEmpty()) {
+                    Box(modifier = Modifier.padding(top = NutraTheme.spacing.xl)) {
+                        SupplementTrackerCard(
+                            items = supplements,
+                            onToggleSupplement = viewModel::toggleSupplement,
+                            onManageSupplements = onOpenSupplementManager,
                         )
                     }
                 }
@@ -516,12 +532,10 @@ private fun DashboardHeader(
         eyebrowText to titleText
     }
 
-    val isDefaultTodayButton = !isWeekCalendarVisible && isToday
     val calendarContainerColor by animateColorAsState(
         targetValue = when {
             isWeekCalendarVisible -> colors.ink
             !isToday -> colors.accentSoft
-            !colors.isDark -> colors.surface
             else -> colors.surfaceMuted
         },
         animationSpec = if (reducedMotion) snap() else tween(180),
@@ -583,7 +597,6 @@ private fun DashboardHeader(
                 iconSize = 20.dp,
                 containerColor = calendarContainerColor,
                 contentColor = calendarContentColor,
-                borderColor = if (isDefaultTodayButton && !colors.isDark) colors.divider else null,
             )
         },
         bottomContent = {

@@ -418,14 +418,89 @@ class NutritionRepositoryIntegrationTest {
         assertNotNull(upgraded)
         assertEquals("ID must be preserved during v3 in-place upgrade", originalId, upgraded!!.id)
         assertEquals("Favorite flag must survive v3 upgrade", true, upgraded.isFavorite)
-        assertEquals("catalogVersion must be upgraded to 3", 3, upgraded.catalogVersion)
-        assertTrue("allergenVerified must become true after v3 upgrade", upgraded.allergenVerified)
+        assertEquals(
+            "catalogVersion must be upgraded to ${TurkishFoodSeedCatalog.CURRENT_CATALOG_VERSION}",
+            TurkishFoodSeedCatalog.CURRENT_CATALOG_VERSION,
+            upgraded.catalogVersion,
+        )
+        assertTrue("allergenVerified must become true after upgrade", upgraded.allergenVerified)
         assertTrue("FISH_SEAFOOD allergen must be populated", upgraded.allergensCsv.contains("FISH_SEAFOOD"))
+        assertNotNull("Branded salt must derive sodiumMg on v4 upgrade", upgraded.sodiumMgPer100g)
 
         val customAfter = allFoodsAfter.firstOrNull { it.id == customId }
-        assertNotNull("Custom food must remain untouched during catalog v3 upgrade", customAfter)
+        assertNotNull("Custom food must remain untouched during catalog upgrade", customAfter)
         assertEquals("user-custom-1", customAfter!!.customUid)
         assertEquals(621, dao.countCatalogSeedFoods())
         assertFalse(customAfter.allergenVerified)
+    }
+
+    @Test
+    fun backupV3_roundTripPreservesSupplementsBloodLabsAndRespectsPrivacyToggle() = runBlocking {
+        repository.ensureCatalogSeeded()
+
+        val defId = repository.saveSupplementDefinition(
+            name = "ZMA",
+            nutrients = listOf(
+                com.nutra.app.domain.model.SupplementNutrientAmount(com.nutra.app.domain.model.MicronutrientType.MAGNESIUM, 200f),
+                com.nutra.app.domain.model.SupplementNutrientAmount(com.nutra.app.domain.model.MicronutrientType.ZINC, 15f),
+            ),
+        )
+        val savedDef = repository.observeAllSupplementDefinitions().first().first { it.id == defId }
+        val taken = repository.toggleSupplementTaken("2026-12-01", savedDef)
+        assertTrue(taken)
+
+        repository.saveBloodLabSession(
+            dateIso = "2026-11-15",
+            labName = "e-Nabız",
+            note = "Açlık",
+            entries = listOf(
+                com.nutra.app.domain.model.BloodLabEntryDraft(
+                    biomarkerType = com.nutra.app.domain.model.BiomarkerType.FERRITIN,
+                    rawValue = 12f,
+                    unit = com.nutra.app.domain.model.BiomarkerUnit.NG_ML,
+                ),
+                com.nutra.app.domain.model.BloodLabEntryDraft(
+                    biomarkerType = com.nutra.app.domain.model.BiomarkerType.VITAMIN_D_25OH,
+                    rawValue = 75f,
+                    unit = com.nutra.app.domain.model.BiomarkerUnit.NMOL_L,
+                ),
+            ),
+        )
+        preferences.updateMicronutrientGoalOverride(com.nutra.app.domain.model.MicronutrientType.SODIUM, 1800f)
+
+        // 1. Export WITHOUT blood labs (privacy toggle OFF)
+        val outNoLabs = java.io.ByteArrayOutputStream()
+        assertTrue(repository.exportBackupToStream(outNoLabs, includeBloodLabs = false) is com.nutra.app.domain.model.AppResult.Success)
+        val inspectedNoLabs = (repository.inspectBackupStream(java.io.ByteArrayInputStream(outNoLabs.toByteArray())) as com.nutra.app.domain.model.AppResult.Success).data
+        assertEquals(3, inspectedNoLabs.payload.version)
+        assertEquals(1, inspectedNoLabs.validSupplementDefinitions)
+        assertEquals(1, inspectedNoLabs.validSupplementLogs)
+        assertEquals(0, inspectedNoLabs.validBloodLabSessions)
+        assertFalse(inspectedNoLabs.payload.includesBloodLabs)
+
+        // 2. Export WITH blood labs (privacy toggle ON)
+        val outWithLabs = java.io.ByteArrayOutputStream()
+        assertTrue(repository.exportBackupToStream(outWithLabs, includeBloodLabs = true) is com.nutra.app.domain.model.AppResult.Success)
+        val inspectedWithLabs = (repository.inspectBackupStream(java.io.ByteArrayInputStream(outWithLabs.toByteArray())) as com.nutra.app.domain.model.AppResult.Success).data
+        assertEquals(1, inspectedWithLabs.validBloodLabSessions)
+        assertEquals(2, inspectedWithLabs.validBloodLabMeasurements)
+        assertTrue(inspectedWithLabs.payload.includesBloodLabs)
+
+        // 3. Import back and verify full restoration including unit conversion + overrides
+        assertTrue(repository.importBackupPayload(inspectedWithLabs.payload) is com.nutra.app.domain.model.AppResult.Success)
+        val restoredSupps = repository.observeAllSupplementDefinitions().first()
+        val restoredLogs = repository.observeSupplementLogsForDate("2026-12-01").first()
+        val restoredLabs = repository.observeAllBloodLabSessionsWithMeasurements().first()
+        val restoredProfile = preferences.getSnapshot()
+
+        assertEquals(1, restoredSupps.size)
+        assertEquals("ZMA", restoredSupps.first().name)
+        assertEquals(1, restoredLogs.size)
+        assertEquals(restoredSupps.first().id, restoredLogs.first().definitionId)
+        assertEquals(1, restoredLabs.size)
+        assertEquals(2, restoredLabs.first().measurements.size)
+        val vitD = restoredLabs.first().measurements.first { it.biomarkerType == com.nutra.app.domain.model.BiomarkerType.VITAMIN_D_25OH }
+        assertEquals(75f / 2.496f, vitD.canonicalValue, 0.2f)
+        assertEquals(1800f, restoredProfile.micronutrientGoalOverrides[com.nutra.app.domain.model.MicronutrientType.SODIUM] ?: 0f, 0.1f)
     }
 }

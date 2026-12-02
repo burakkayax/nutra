@@ -77,12 +77,15 @@ import com.nutra.app.feature.analytics.AnalyticsFeedbackScope
 import com.nutra.app.feature.analytics.AnalyticsScreen
 import com.nutra.app.feature.analytics.AnalyticsViewModel
 import com.nutra.app.feature.analytics.WeightHistoryScreen
+import com.nutra.app.feature.bloodlabs.BloodLabDetailScreen
 import com.nutra.app.feature.dashboard.DashboardScreen
 import com.nutra.app.feature.dashboard.DashboardViewModel
 import com.nutra.app.feature.intelligence.IntelligenceViewModel
 import com.nutra.app.feature.intelligence.NutraIntelligenceScreen
 import com.nutra.app.feature.metabolism.MetabolismDetailLoadingScreen
 import com.nutra.app.feature.metabolism.MetabolismDetailScreen
+import com.nutra.app.feature.micronutrients.MicronutrientDetailScreen
+import com.nutra.app.feature.micronutrients.SupplementManagerScreen
 import com.nutra.app.feature.onboarding.OnboardingScreen
 import com.nutra.app.feature.onboarding.OnboardingViewModel
 import com.nutra.app.feature.profile.DailyGoalsScreen
@@ -273,6 +276,9 @@ private enum class OverlayDestination {
     INTELLIGENCE_STUDIO,
     METABOLISM_DETAIL,
     WEIGHT_HISTORY,
+    MICRONUTRIENT_DETAIL,
+    SUPPLEMENT_MANAGER,
+    BLOOD_LAB_DETAIL,
     EDIT_BODY_PROFILE,
     DAILY_GOALS,
     WATER_REMINDER,
@@ -287,6 +293,8 @@ fun NutraAppRoot(
 ) {
     var activeTab by rememberSaveable { mutableStateOf(PrimaryDestination.DASHBOARD) }
     var activeOverlay by rememberSaveable { mutableStateOf<OverlayDestination?>(null) }
+    var returnToOverlayAfterSupplements by rememberSaveable { mutableStateOf<OverlayDestination?>(null) }
+    var openBloodLabBatchSheetOnEntry by rememberSaveable { mutableStateOf(false) }
 
     Crossfade(
         targetState = onboardingCompleted,
@@ -496,6 +504,10 @@ fun NutraAppRoot(
                                         intelligenceViewModel.openForMeal(mealType)
                                         activeOverlay = OverlayDestination.INTELLIGENCE_STUDIO
                                     },
+                                    onOpenSupplementManager = {
+                                        returnToOverlayAfterSupplements = null
+                                        activeOverlay = OverlayDestination.SUPPLEMENT_MANAGER
+                                    },
                                 )
                             }
                         }
@@ -517,8 +529,6 @@ fun NutraAppRoot(
                                                     isRtl = isRtl,
                                                 )
                                             },
-                                            borderColor = colors.textPrimary,
-                                            ambientShadowColor = colors.ink,
                                         )
                                         .background(colors.background)
                                 } else {
@@ -536,6 +546,11 @@ fun NutraAppRoot(
                                         scrollToTopTrigger = analyticsScrollTopTick,
                                         onOpenMetabolismDetail = { activeOverlay = OverlayDestination.METABOLISM_DETAIL },
                                         onOpenWeightHistory = { activeOverlay = OverlayDestination.WEIGHT_HISTORY },
+                                        onOpenMicronutrientDetail = { activeOverlay = OverlayDestination.MICRONUTRIENT_DETAIL },
+                                        onOpenBloodLabDetail = { quickAdd ->
+                                            openBloodLabBatchSheetOnEntry = quickAdd
+                                            activeOverlay = OverlayDestination.BLOOD_LAB_DETAIL
+                                        },
                                     )
                                 }
                             }
@@ -558,8 +573,6 @@ fun NutraAppRoot(
                                                     isRtl = isRtl,
                                                 )
                                             },
-                                            borderColor = colors.textPrimary,
-                                            ambientShadowColor = colors.ink,
                                         )
                                         .background(colors.background)
                                 } else {
@@ -579,6 +592,14 @@ fun NutraAppRoot(
                                         onOpenDailyGoals = { activeOverlay = OverlayDestination.DAILY_GOALS },
                                         onOpenWaterReminder = { activeOverlay = OverlayDestination.WATER_REMINDER },
                                         onOpenDietaryPreferences = { activeOverlay = OverlayDestination.DIETARY_PREFERENCES },
+                                        onOpenSupplementManager = {
+                                            returnToOverlayAfterSupplements = null
+                                            activeOverlay = OverlayDestination.SUPPLEMENT_MANAGER
+                                        },
+                                        onOpenBloodLabDetail = {
+                                            openBloodLabBatchSheetOnEntry = false
+                                            activeOverlay = OverlayDestination.BLOOD_LAB_DETAIL
+                                        },
                                     )
                                 }
                             }
@@ -618,7 +639,16 @@ fun NutraAppRoot(
                 NutraPredictiveBackOverlayHost(
                     currentDestination = activeOverlay,
                     state = overlayBackState,
-                    onDismiss = { activeOverlay = null },
+                    onDismiss = {
+                        if (activeOverlay == OverlayDestination.SUPPLEMENT_MANAGER && returnToOverlayAfterSupplements != null) {
+                            val target = returnToOverlayAfterSupplements
+                            returnToOverlayAfterSupplements = null
+                            activeOverlay = target
+                        } else {
+                            openBloodLabBatchSheetOnEntry = false
+                            activeOverlay = null
+                        }
+                    },
                     deviceCornerRadiusPx = deviceCornerRadiusPx,
                     modifier = Modifier.zIndex(3f),
                 ) { destination ->
@@ -714,6 +744,103 @@ fun NutraAppRoot(
                                         analyticsViewModel.clearFeedback(
                                             scope = AnalyticsFeedbackScope.WEIGHT_HISTORY,
                                             eventId = weightFeedback.second,
+                                        )
+                                    },
+                                )
+                            }
+
+                            OverlayDestination.MICRONUTRIENT_DETAIL -> {
+                                val analyticsViewModel: AnalyticsViewModel = viewModel()
+                                val analyticsState by analyticsViewModel.uiState.collectAsStateWithLifecycle()
+                                val microAnalysis by analyticsViewModel.micronutrientAnalysis.collectAsStateWithLifecycle()
+                                val supplementDefs by analyticsViewModel.allSupplementDefinitions.collectAsStateWithLifecycle()
+                                val microFeedback by analyticsViewModel.micronutrientFeedback.collectAsStateWithLifecycle()
+                                val currentMicro = microAnalysis
+                                if (currentMicro != null) {
+                                    MicronutrientDetailScreen(
+                                        analysis = currentMicro,
+                                        selectedRange = analyticsState.selectedRange,
+                                        activeSupplementCount = supplementDefs.count { it.isActive },
+                                        onSelectRange = analyticsViewModel::selectRange,
+                                        onUpdateCustomGoal = analyticsViewModel::updateMicronutrientGoalOverride,
+                                        onOpenSupplementManager = {
+                                            returnToOverlayAfterSupplements = OverlayDestination.MICRONUTRIENT_DETAIL
+                                            activeOverlay = OverlayDestination.SUPPLEMENT_MANAGER
+                                        },
+                                        onNavigateBack = { activeOverlay = null },
+                                        feedbackMessage = microFeedback.first,
+                                        feedbackEventId = microFeedback.second,
+                                        onClearFeedback = {
+                                            analyticsViewModel.clearFeedback(
+                                                scope = AnalyticsFeedbackScope.MICRONUTRIENT_DETAIL,
+                                                eventId = microFeedback.second,
+                                            )
+                                        },
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(colors.background),
+                                    )
+                                }
+                            }
+
+                            OverlayDestination.SUPPLEMENT_MANAGER -> {
+                                val analyticsViewModel: AnalyticsViewModel = viewModel()
+                                val supplementDefs by analyticsViewModel.allSupplementDefinitions.collectAsStateWithLifecycle()
+                                val suppFeedback by analyticsViewModel.supplementFeedback.collectAsStateWithLifecycle()
+                                SupplementManagerScreen(
+                                    definitions = supplementDefs,
+                                    onSaveDefinition = analyticsViewModel::saveSupplementDefinition,
+                                    onToggleActive = analyticsViewModel::toggleSupplementDefinitionActive,
+                                    onDeleteDefinition = analyticsViewModel::deleteSupplementDefinition,
+                                    onNavigateBack = {
+                                        val target = returnToOverlayAfterSupplements
+                                        returnToOverlayAfterSupplements = null
+                                        activeOverlay = target
+                                    },
+                                    feedbackMessage = suppFeedback.first,
+                                    feedbackEventId = suppFeedback.second,
+                                    onClearFeedback = {
+                                        analyticsViewModel.clearFeedback(
+                                            scope = AnalyticsFeedbackScope.SUPPLEMENT_MANAGER,
+                                            eventId = suppFeedback.second,
+                                        )
+                                    },
+                                )
+                            }
+
+                            OverlayDestination.BLOOD_LAB_DETAIL -> {
+                                val analyticsViewModel: AnalyticsViewModel = viewModel()
+                                val bloodLabAnalysis by analyticsViewModel.bloodLabAnalysis.collectAsStateWithLifecycle()
+                                val microAnalysis by analyticsViewModel.micronutrientAnalysis.collectAsStateWithLifecycle()
+                                val bloodLabRange by analyticsViewModel.bloodLabRange.collectAsStateWithLifecycle()
+                                val selectedBiomarker by analyticsViewModel.selectedBiomarker.collectAsStateWithLifecycle()
+                                val labFeedback by analyticsViewModel.bloodLabFeedback.collectAsStateWithLifecycle()
+                                BloodLabDetailScreen(
+                                    analysis = bloodLabAnalysis,
+                                    dietaryContext = microAnalysis,
+                                    selectedRange = bloodLabRange,
+                                    selectedBiomarker = selectedBiomarker,
+                                    openBatchSheetInitially = openBloodLabBatchSheetOnEntry,
+                                    onSelectRange = analyticsViewModel::selectBloodLabRange,
+                                    onSelectBiomarker = analyticsViewModel::selectBiomarker,
+                                    onSaveSession = { dateIso, labName, note, entries, existing ->
+                                        openBloodLabBatchSheetOnEntry = false
+                                        analyticsViewModel.saveBloodLabSession(dateIso, labName, note, entries, existing)
+                                    },
+                                    onDeleteSession = analyticsViewModel::deleteBloodLabSession,
+                                    onNavigateBack = {
+                                        openBloodLabBatchSheetOnEntry = false
+                                        activeOverlay = null
+                                    },
+                                    feedbackMessage = labFeedback.first,
+                                    feedbackEventId = labFeedback.second,
+                                    onClearFeedback = {
+                                        analyticsViewModel.clearFeedback(
+                                            scope = AnalyticsFeedbackScope.BLOOD_LAB_DETAIL,
+                                            eventId = labFeedback.second,
                                         )
                                     },
                                 )

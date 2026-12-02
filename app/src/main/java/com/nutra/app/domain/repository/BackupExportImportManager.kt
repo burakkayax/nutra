@@ -1,6 +1,8 @@
 package com.nutra.app.domain.repository
 
 import androidx.room.withTransaction
+import com.nutra.app.core.database.BloodLabMeasurementEntity
+import com.nutra.app.core.database.BloodLabSessionEntity
 import com.nutra.app.core.database.FoodFeedbackEntity
 import com.nutra.app.core.database.FoodItemEntity
 import com.nutra.app.core.database.GoalHistoryEntity
@@ -8,12 +10,17 @@ import com.nutra.app.core.database.MealLogEntity
 import com.nutra.app.core.database.MetabolismSnapshotEntity
 import com.nutra.app.core.database.NutraDao
 import com.nutra.app.core.database.NutraDatabase
+import com.nutra.app.core.database.SupplementDefinitionEntity
+import com.nutra.app.core.database.SupplementLogEntity
 import com.nutra.app.core.database.TurkishFoodSeedCatalog
 import com.nutra.app.core.database.WaterLogEntity
 import com.nutra.app.core.database.WeightLogEntity
 import com.nutra.app.core.datastore.UserPreferencesDataStore
 import com.nutra.app.domain.model.AppResult
+import com.nutra.app.domain.model.BloodLabMeasurement
+import com.nutra.app.domain.model.BloodLabSessionWithMeasurements
 import com.nutra.app.domain.model.ServingUnitLabels
+import com.nutra.app.domain.model.SupplementNutrientAmount
 import com.nutra.app.domain.usecase.TurkishTextNormalizer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -60,6 +67,10 @@ internal class BackupExportImportManager(
         val goalHistory: List<GoalHistoryEntity>,
         val foodFeedback: List<FoodFeedbackEntity>,
         val metabolismSnapshots: List<MetabolismSnapshotEntity>,
+        val supplementDefinitions: List<SupplementDefinitionEntity>,
+        val supplementLogs: List<SupplementLogEntity>,
+        val bloodLabSessions: List<BloodLabSessionEntity>,
+        val bloodLabMeasurements: List<BloodLabMeasurementEntity>,
     )
 
     private suspend fun captureRoomSnapshot(): RoomBackupSnapshot = database.withTransaction {
@@ -73,6 +84,10 @@ internal class BackupExportImportManager(
             goalHistory = nutraDao.getAllGoalHistorySnapshot(),
             foodFeedback = nutraDao.getAllFoodFeedbackSnapshot(),
             metabolismSnapshots = nutraDao.getAllMetabolismSnapshotsSnapshot(),
+            supplementDefinitions = nutraDao.getAllSupplementDefinitionsSnapshot(),
+            supplementLogs = nutraDao.getAllSupplementLogsSnapshot(),
+            bloodLabSessions = nutraDao.getAllBloodLabSessionsSnapshot(),
+            bloodLabMeasurements = nutraDao.getAllBloodLabMeasurementsSnapshot(),
         )
     }
 
@@ -110,10 +125,26 @@ internal class BackupExportImportManager(
             if (snapshot.metabolismSnapshots.isNotEmpty()) {
                 nutraDao.upsertMetabolismSnapshots(snapshot.metabolismSnapshots)
             }
+            nutraDao.deleteAllSupplementLogs()
+            nutraDao.deleteAllSupplementDefinitions()
+            if (snapshot.supplementDefinitions.isNotEmpty()) {
+                nutraDao.insertSupplementDefinitions(snapshot.supplementDefinitions)
+            }
+            if (snapshot.supplementLogs.isNotEmpty()) {
+                nutraDao.insertSupplementLogs(snapshot.supplementLogs)
+            }
+            nutraDao.deleteAllBloodLabMeasurements()
+            nutraDao.deleteAllBloodLabSessions()
+            if (snapshot.bloodLabSessions.isNotEmpty()) {
+                nutraDao.insertBloodLabSessions(snapshot.bloodLabSessions)
+            }
+            if (snapshot.bloodLabMeasurements.isNotEmpty()) {
+                nutraDao.insertBloodLabMeasurements(snapshot.bloodLabMeasurements)
+            }
         }
     }
 
-    private suspend fun buildBackupPayloadLocked(): NutraBackupPayload {
+    private suspend fun buildBackupPayloadLocked(includeBloodLabs: Boolean): NutraBackupPayload {
         val profile = preferencesDataStore.getSnapshot()
         return database.withTransaction {
             val allFoods = nutraDao.getAllFoodsSnapshot().map { it.toDomain() }
@@ -123,6 +154,24 @@ internal class BackupExportImportManager(
             val weightEntries = nutraDao.getAllWeightLogsSnapshot().map { it.toDomain() }
             val goalHistory = nutraDao.getAllGoalHistorySnapshot().map { it.toDomain() }
             val foodFeedback = nutraDao.getAllFoodFeedbackSnapshot().map { it.toDomain() }
+            val supplementDefs = nutraDao.getAllSupplementDefinitionsSnapshot().map { it.toDomain() }
+            val supplementLogs = nutraDao.getAllSupplementLogsSnapshot().map { it.toDomain() }
+            val bloodLabBundles = if (includeBloodLabs) {
+                val sessions = nutraDao.getAllBloodLabSessionsSnapshot().map { it.toDomain() }
+                val measurementsBySession = HashMap<Long, MutableList<BloodLabMeasurement>>()
+                for (m in nutraDao.getAllBloodLabMeasurementsSnapshot()) {
+                    val domain = m.toDomain() ?: continue
+                    measurementsBySession.getOrPut(domain.sessionId) { ArrayList() }.add(domain)
+                }
+                sessions.map { s ->
+                    BloodLabSessionWithMeasurements(
+                        session = s,
+                        measurements = measurementsBySession[s.id].orEmpty(),
+                    )
+                }
+            } else {
+                emptyList()
+            }
             NutraBackupPayload(
                 version = SUPPORTED_BACKUP_VERSION,
                 exportedAtDateIso = LocalDate.now().toString(),
@@ -133,15 +182,22 @@ internal class BackupExportImportManager(
                 weightEntries = weightEntries,
                 goalHistory = goalHistory,
                 foodFeedback = foodFeedback,
+                supplementDefinitions = supplementDefs,
+                supplementLogs = supplementLogs,
+                bloodLabSessions = bloodLabBundles,
+                includesBloodLabs = includeBloodLabs && bloodLabBundles.isNotEmpty(),
             )
         }
     }
 
     @OptIn(ExperimentalSerializationApi::class)
-    suspend fun exportBackupToStream(outputStream: OutputStream): AppResult<Unit> = withContext(Dispatchers.IO) {
+    suspend fun exportBackupToStream(
+        outputStream: OutputStream,
+        includeBloodLabs: Boolean = true,
+    ): AppResult<Unit> = withContext(Dispatchers.IO) {
         storageMutex.withLock {
             try {
-                val snapshot = buildBackupPayloadLocked()
+                val snapshot = buildBackupPayloadLocked(includeBloodLabs = includeBloodLabs)
                 backupJson.encodeToStream(snapshot, outputStream)
                 outputStream.flush()
                 AppResult.Success(Unit)
@@ -390,6 +446,126 @@ internal class BackupExportImportManager(
                     }
 
                     nutraDao.deleteAllMetabolismSnapshots()
+
+                    // Restore Supplements (remap definition IDs cleanly via UID)
+                    nutraDao.deleteAllSupplementLogs()
+                    nutraDao.deleteAllSupplementDefinitions()
+                    val suppDefIdByOldId = HashMap<Long, Long>()
+                    val suppDefIdByUid = HashMap<String, Long>()
+                    val seenSuppUids = HashSet<String>()
+                    for ((idx, rawDef) in payload.supplementDefinitions.withIndex()) {
+                        if (!isValidBackupSupplementDefinition(rawDef)) continue
+                        val uid = rawDef.uid.takeIf { it.isNotBlank() && it !in seenSuppUids }
+                            ?: "SUPP_${UUID.randomUUID()}"
+                        seenSuppUids.add(uid)
+                        val cleanNutrients = rawDef.nutrients
+                            .filter { it.type.trackInSupplements && it.amount.isFinite() && it.amount > 0f }
+                            .map {
+                                SupplementNutrientAmount(
+                                    type = it.type,
+                                    amount = it.amount.coerceAtMost(it.type.maxCustomGoal * 10f),
+                                )
+                            }
+                        if (cleanNutrients.isEmpty()) continue
+                        val newId = nutraDao.insertSupplementDefinition(
+                            SupplementDefinitionEntity.fromDomain(
+                                rawDef.copy(
+                                    id = 0L,
+                                    uid = uid,
+                                    name = rawDef.name.trim().take(60),
+                                    nutrients = cleanNutrients,
+                                    sortOrder = idx,
+                                    createdAtMillis = rawDef.createdAtMillis.coerceAtLeast(0L),
+                                ),
+                            ),
+                        )
+                        if (rawDef.id > 0L) suppDefIdByOldId[rawDef.id] = newId
+                        suppDefIdByUid[uid] = newId
+                        if (rawDef.uid.isNotBlank()) suppDefIdByUid[rawDef.uid] = newId
+                    }
+
+                    val suppLogEntities = ArrayList<SupplementLogEntity>()
+                    val seenDateDefPairs = HashSet<Pair<String, Long>>()
+                    for (rawLog in payload.supplementLogs) {
+                        if (!isValidBackupSupplementLog(rawLog)) continue
+                        val remappedDefId = rawLog.definitionUid.takeIf { it.isNotBlank() }?.let { suppDefIdByUid[it] }
+                            ?: suppDefIdByOldId[rawLog.definitionId]
+                            ?: rawLog.definitionId.takeIf { it > 0L }
+                            ?: continue
+                        if (!seenDateDefPairs.add(rawLog.dateIso to remappedDefId)) continue
+                        val cleanNutrients = rawLog.nutrients
+                            .filter { it.type.trackInSupplements && it.amount.isFinite() && it.amount > 0f }
+                            .map {
+                                SupplementNutrientAmount(
+                                    type = it.type,
+                                    amount = it.amount.coerceAtMost(it.type.maxCustomGoal * 10f),
+                                )
+                            }
+                        if (cleanNutrients.isEmpty()) continue
+                        suppLogEntities.add(
+                            SupplementLogEntity.fromDomain(
+                                rawLog.copy(
+                                    id = 0L,
+                                    definitionId = remappedDefId,
+                                    supplementName = rawLog.supplementName.trim().take(60),
+                                    nutrients = cleanNutrients,
+                                    timestampMillis = rawLog.timestampMillis.coerceAtLeast(0L),
+                                ),
+                            ),
+                        )
+                    }
+                    if (suppLogEntities.isNotEmpty()) {
+                        nutraDao.insertSupplementLogs(suppLogEntities)
+                    }
+
+                    // Restore Blood Lab Sessions & Measurements
+                    nutraDao.deleteAllBloodLabMeasurements()
+                    nutraDao.deleteAllBloodLabSessions()
+                    val seenLabUids = HashSet<String>()
+                    for (bundle in payload.bloodLabSessions) {
+                        if (!isValidBackupBloodLabSession(bundle)) continue
+                        val s = bundle.session
+                        val uid = s.uid.takeIf { it.isNotBlank() && it !in seenLabUids }
+                            ?: "LAB_${UUID.randomUUID()}"
+                        seenLabUids.add(uid)
+                        val newSessionId = nutraDao.insertBloodLabSession(
+                            BloodLabSessionEntity(
+                                id = 0L,
+                                uid = uid,
+                                dateIso = s.dateIso,
+                                labName = s.labName?.trim()?.take(80)?.takeIf { it.isNotEmpty() },
+                                note = s.note?.trim()?.take(240)?.takeIf { it.isNotEmpty() },
+                                createdAtMillis = s.createdAtMillis.coerceAtLeast(0L),
+                            ),
+                        )
+                        val seenTypesInSession = HashSet<String>()
+                        val measurementEntities = bundle.measurements
+                            .filter(::isValidBackupBloodLabMeasurement)
+                            .mapNotNull { m ->
+                                if (!seenTypesInSession.add(m.biomarkerType.name)) return@mapNotNull null
+                                val type = m.biomarkerType
+                                val safeUnit = if (m.displayUnit in type.supportedUnits) m.displayUnit else type.canonicalUnit
+                                val safeVal = m.canonicalValue.coerceIn(type.minPlausibleCanonical, type.maxPlausibleCanonical)
+                                val minC = m.customRefMinCanonical?.takeIf { it.isFinite() && it >= 0f }
+                                val maxC = m.customRefMaxCanonical?.takeIf { it.isFinite() && it > 0f }
+                                val validRange = minC != null && maxC != null && maxC > minC
+                                BloodLabMeasurementEntity.fromDomain(
+                                    m.copy(
+                                        id = 0L,
+                                        sessionId = newSessionId,
+                                        dateIso = s.dateIso,
+                                        canonicalValue = safeVal,
+                                        displayUnit = safeUnit,
+                                        customRefMinCanonical = if (validRange) minC else null,
+                                        customRefMaxCanonical = if (validRange) maxC else null,
+                                        timestampMillis = m.timestampMillis.coerceAtLeast(0L),
+                                    ),
+                                )
+                            }
+                        if (measurementEntities.isNotEmpty()) {
+                            nutraDao.insertBloodLabMeasurements(measurementEntities)
+                        }
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e

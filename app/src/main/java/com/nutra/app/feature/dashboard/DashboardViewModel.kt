@@ -8,6 +8,7 @@ import com.nutra.app.core.datastore.UserPreferencesDataStore
 import com.nutra.app.core.common.NutraFormatters
 import com.nutra.app.domain.intelligence.FoodEligibilityPolicy
 import com.nutra.app.domain.model.DailyNutritionSummary
+import com.nutra.app.domain.model.DailySupplementChecklistItem
 import com.nutra.app.domain.model.DietaryProfile
 import com.nutra.app.domain.model.FoodCategory
 import com.nutra.app.domain.model.FoodFeedbackRecord
@@ -18,6 +19,7 @@ import com.nutra.app.domain.model.MealSummary
 import com.nutra.app.domain.model.MealType
 import com.nutra.app.domain.model.ServingUnitLabels
 import com.nutra.app.domain.model.SmartComboSuggestion
+import com.nutra.app.domain.model.SupplementDefinition
 import com.nutra.app.domain.repository.NutritionRepository
 import com.nutra.app.domain.usecase.ContextualMealRankerAndComboEngine
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -186,6 +188,34 @@ class DashboardViewModel @Inject constructor(
             Triple(date, weekStart, summary)
         }
     }
+
+    /** Isolated supplement checklist stream so 1-tap check-ins never recompose Hero/Water/Meals. */
+    val dailySupplements: StateFlow<ImmutableList<DailySupplementChecklistItem>> = combine(
+        nutritionRepository.observeActiveSupplementDefinitions(),
+        selectedDateFlow.flatMapLatest { date ->
+            nutritionRepository.observeSupplementLogsForDate(date.toString())
+        },
+    ) { defs, logs ->
+        if (defs.isEmpty()) {
+            persistentListOf()
+        } else {
+            val logByDefId = logs.associateBy { it.definitionId }
+            defs.map { def ->
+                val log = logByDefId[def.id]
+                DailySupplementChecklistItem(
+                    definition = def,
+                    isTakenToday = log != null,
+                    logId = log?.id,
+                )
+            }.toImmutableList()
+        }
+    }.distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(30_000),
+            initialValue = persistentListOf(),
+        )
 
     private val activeLoggingMealTypeFlow = modalStateFlow
         .map { it.activeLoggingMealType }
@@ -743,6 +773,13 @@ class DashboardViewModel @Inject constructor(
             } finally {
                 isSubmittingModalAction.set(false)
             }
+        }
+    }
+
+    fun toggleSupplement(definition: SupplementDefinition) {
+        val dateIso = selectedDateFlow.value.toString()
+        viewModelScope.launch {
+            nutritionRepository.toggleSupplementTaken(dateIso, definition)
         }
     }
 

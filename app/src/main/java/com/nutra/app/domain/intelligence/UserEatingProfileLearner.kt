@@ -1,11 +1,12 @@
 package com.nutra.app.domain.intelligence
 
 import com.nutra.app.core.common.NutraFormatters
-import com.nutra.app.domain.model.BiologicalSex
+import com.nutra.app.domain.micronutrient.MicronutrientReferencePolicy
 import com.nutra.app.domain.model.FoodFeedbackRecord
 import com.nutra.app.domain.model.FoodFeedbackStatus
 import com.nutra.app.domain.model.MealLogItem
 import com.nutra.app.domain.model.MealType
+import com.nutra.app.domain.model.SupplementLogEntry
 import com.nutra.app.domain.model.UserProfile
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
@@ -22,11 +23,14 @@ import kotlin.math.roundToInt
  * Cold-start guarantee: when logged history is sparse (< 3 days), returns [HabitMaturity.NONE]
  * with neutral priors so the engine never pretends to have learned personal habits.
  */
-class UserEatingProfileLearner @Inject constructor() {
+class UserEatingProfileLearner @Inject constructor(
+    private val referencePolicy: MicronutrientReferencePolicy,
+) {
+    constructor() : this(MicronutrientReferencePolicy())
 
     companion object {
         private const val DECAY_HALF_LIFE_DAYS = 21.0
-        private const val MIN_MICRONUTRIENT_COVERAGE = 0.50f
+        private const val MIN_MICRONUTRIENT_COVERAGE = 0.60f
         private const val MIN_MICRONUTRIENT_DAYS = 2
         private val DEFAULT_MEAL_SHARES = mapOf(
             MealType.BREAKFAST to 0.25f,
@@ -47,6 +51,7 @@ class UserEatingProfileLearner @Inject constructor() {
         historicalLogs: List<MealLogItem>,
         feedbackRecords: List<FoodFeedbackRecord>,
         today: LocalDate = LocalDate.now(),
+        recentSupplementLogs: List<SupplementLogEntry> = emptyList(),
     ): UserEatingProfile {
         val byFoodId = HashMap<Long, ClassifiedFood>(classifiedCatalog.size)
         for (cf in classifiedCatalog) {
@@ -244,11 +249,12 @@ class UserEatingProfileLearner @Inject constructor() {
             }
         }
 
-        // Missing-data-safe micronutrient evaluation over last 7 logged days
+        // Missing-data-safe micronutrient evaluation over last 7 logged days (including supplements)
         val micronutrientSignals = evaluateRecentMicronutrients(
             profile = profile,
             byFoodId = byFoodId,
             validLogs = validLogs,
+            recentSupplementLogs = recentSupplementLogs,
             today = today,
         )
 
@@ -270,12 +276,14 @@ class UserEatingProfileLearner @Inject constructor() {
 
     /**
      * Aggregates micronutrient records from the past 7 days WITHOUT treating null values as zero.
-     * Any micronutrient with < 50% caloric coverage or < 2 logged days is marked [NutrientSignalStatus.INSUFFICIENT_DATA].
+     * Any micronutrient with < 60% caloric coverage or < 2 logged days is marked [NutrientSignalStatus.INSUFFICIENT_DATA].
+     * Recent daily supplement logs are also credited so supplemented users aren't falsely flagged low.
      */
     private fun evaluateRecentMicronutrients(
         profile: UserProfile,
         byFoodId: Map<Long, ClassifiedFood>,
         validLogs: List<ParsedLog>,
+        recentSupplementLogs: List<SupplementLogEntry>,
         today: LocalDate,
     ): List<MicronutrientSignal> {
         val windowStart = today.minusDays(6)
@@ -298,27 +306,22 @@ class UserEatingProfileLearner @Inject constructor() {
         }
         val dayCount = effectiveDates.size
 
-        val fiberRef = ((profile.goals.calories / 1000f) * 14f).coerceIn(22f, 38f)
-        val sodiumRef = 2300f
-        val potassiumRef = if (profile.sex == BiologicalSex.MALE) 3400f else 2600f
-        val calciumRef = when {
-            profile.age < 19 -> 1300f
-            profile.age > 70 || (profile.sex == BiologicalSex.FEMALE && profile.age > 50) -> 1200f
-            else -> 1000f
+        val suppSumByType = HashMap<MicronutrientType, Double>()
+        for (supp in recentSupplementLogs) {
+            val d = runCatching { LocalDate.parse(supp.dateIso) }.getOrNull() ?: continue
+            if (!d.isBefore(windowStart) && !d.isAfter(today) && supp.dateIso in effectiveDates) {
+                for (n in supp.nutrients) {
+                    if (n.amount.isFinite() && n.amount > 0f) {
+                        suppSumByType[n.type] = (suppSumByType[n.type] ?: 0.0) + n.amount
+                    }
+                }
+            }
         }
-        val ironRef = if (profile.sex == BiologicalSex.FEMALE && profile.age <= 50) 18f else 8f
-        val vitCRef = if (profile.sex == BiologicalSex.MALE) 90f else 75f
 
-        val references = listOf(
-            MicronutrientType.FIBER to fiberRef,
-            MicronutrientType.SODIUM to sodiumRef,
-            MicronutrientType.POTASSIUM to potassiumRef,
-            MicronutrientType.CALCIUM to calciumRef,
-            MicronutrientType.IRON to ironRef,
-            MicronutrientType.VITAMIN_C to vitCRef,
-        )
+        val resolvedTargets = referencePolicy.resolveAllTargets(profile)
 
-        return references.map { (type, ref) ->
+        return MicronutrientType.DIETARY_METRICS.map { type ->
+            val ref = resolvedTargets.getValue(type).effectiveTarget
             if (dayCount < MIN_MICRONUTRIENT_DAYS || totalKcal < 400f) {
                 return@map MicronutrientSignal(
                     type = type,
@@ -341,6 +344,10 @@ class UserEatingProfileLearner @Inject constructor() {
                     MicronutrientType.CALCIUM -> cf.food.calciumMgPer100g
                     MicronutrientType.IRON -> cf.food.ironMgPer100g
                     MicronutrientType.VITAMIN_C -> cf.food.vitaminCMgPer100g
+                    MicronutrientType.MAGNESIUM -> cf.food.magnesiumMgPer100g
+                    MicronutrientType.ZINC -> cf.food.zincMgPer100g
+                    MicronutrientType.VITAMIN_B12 -> cf.food.vitaminB12McgPer100g
+                    MicronutrientType.VITAMIN_D, MicronutrientType.SELENIUM -> null
                 }
                 if (per100 != null && per100.isFinite() && per100 >= 0f && log.totalGrams.isFinite() && log.totalGrams > 0f) {
                     knownSum += (per100 * log.totalGrams) / 100.0
@@ -359,8 +366,9 @@ class UserEatingProfileLearner @Inject constructor() {
                 )
             }
 
-            // Use recorded daily average (without inventing values for missing items)
-            val dailyAvg = (knownSum / dayCount.toDouble()).toFloat()
+            // Include daily supplements on the evaluated days alongside recorded food intake
+            val suppSum = suppSumByType[type] ?: 0.0
+            val dailyAvg = ((knownSum + suppSum) / dayCount.toDouble()).toFloat()
             val status = if (type.isUpperLimit) {
                 when {
                     dailyAvg > ref * 1.12f -> NutrientSignalStatus.ELEVATED_RECORDED

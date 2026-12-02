@@ -19,7 +19,7 @@ import java.io.InputStream
 
 @Serializable
 internal data class SeedCatalogPayloadDto(
-    val catalogVersion: Int = 3,
+    val catalogVersion: Int = 4,
     val foods: List<SeedFoodDto> = emptyList(),
 )
 
@@ -58,6 +58,9 @@ internal data class SeedFoodDto(
     val potassiumMg: Float? = null,
     val ironMg: Float? = null,
     val vitaminCMg: Float? = null,
+    val magnesiumMg: Float? = null,
+    val zincMg: Float? = null,
+    val vitaminB12Mcg: Float? = null,
     val allergens: List<String> = emptyList(),
     val dietFlags: List<String> = emptyList(),
 )
@@ -71,7 +74,7 @@ object TurkishFoodSeedCatalog {
 
     const val CATALOG_ASSET_NAME: String = "turkish_food_catalog.json"
     const val EXPECTED_CATALOG_SIZE: Int = 621
-    const val CURRENT_CATALOG_VERSION: Int = 3
+    const val CURRENT_CATALOG_VERSION: Int = 4
 
     private val catalogJson = Json {
         ignoreUnknownKeys = true
@@ -233,6 +236,9 @@ object TurkishFoodSeedCatalog {
             potassiumMgPer100g = dto.potassiumMg,
             ironMgPer100g = dto.ironMg,
             vitaminCMgPer100g = dto.vitaminCMg,
+            magnesiumMgPer100g = dto.magnesiumMg,
+            zincMgPer100g = dto.zincMg,
+            vitaminB12McgPer100g = dto.vitaminB12Mcg,
             preparationState = dto.preparationState?.takeIf { it.isNotBlank() },
             allergensCsv = allergensCsv,
             dietFlagsMask = dietFlagsMask,
@@ -288,6 +294,9 @@ object TurkishFoodSeedCatalog {
             potassiumMgPer100g = dto.potassiumMg,
             ironMgPer100g = dto.ironMg,
             vitaminCMgPer100g = dto.vitaminCMg,
+            magnesiumMgPer100g = dto.magnesiumMg,
+            zincMgPer100g = dto.zincMg,
+            vitaminB12McgPer100g = dto.vitaminB12Mcg,
             preparationState = dto.preparationState?.takeIf { it.isNotBlank() },
             allergens = allergens,
             dietFlags = dietFlags,

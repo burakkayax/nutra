@@ -515,7 +515,7 @@ class CoreAppAndEdgeCasesRigorousTest {
     }
 
     @Test
-    fun roomMigrationsChain_isContiguousFromV1ToV7AndExecutesAllExpectedSchemaStatements() {
+    fun roomMigrationsChain_isContiguousFromV1ToV8AndExecutesAllExpectedSchemaStatements() {
         val migrations = listOf(
             AppModule.MIGRATION_1_2,
             AppModule.MIGRATION_2_3,
@@ -523,9 +523,10 @@ class CoreAppAndEdgeCasesRigorousTest {
             AppModule.MIGRATION_4_5,
             AppModule.MIGRATION_5_6,
             AppModule.MIGRATION_6_7,
+            AppModule.MIGRATION_7_8,
         )
         assertEquals(1, migrations.first().startVersion)
-        assertEquals(7, migrations.last().endVersion)
+        assertEquals(8, migrations.last().endVersion)
         for (i in 0 until migrations.lastIndex) {
             assertEquals(migrations[i].endVersion, migrations[i + 1].startVersion)
         }
@@ -553,6 +554,14 @@ class CoreAppAndEdgeCasesRigorousTest {
         assertTrue(allSql.contains("catalogCode"))
         assertTrue(allSql.contains("baseUnit"))
         assertTrue(allSql.contains("index_food_items_catalogCode"))
+        // Verify v8 micronutrient columns, supplements & blood labs tables
+        assertTrue(allSql.contains("magnesiumMgPer100g"))
+        assertTrue(allSql.contains("zincMgPer100g"))
+        assertTrue(allSql.contains("vitaminB12McgPer100g"))
+        assertTrue(allSql.contains("supplement_definitions"))
+        assertTrue(allSql.contains("supplement_logs"))
+        assertTrue(allSql.contains("blood_lab_sessions"))
+        assertTrue(allSql.contains("blood_lab_measurements"))
 
         // Verify v5 tables & indices
         assertTrue(allSql.contains("CREATE TABLE IF NOT EXISTS `goal_history`"))

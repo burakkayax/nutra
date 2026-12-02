@@ -5,6 +5,10 @@ import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.nutra.app.domain.model.AllergenTag
+import com.nutra.app.domain.model.BiomarkerType
+import com.nutra.app.domain.model.BiomarkerUnit
+import com.nutra.app.domain.model.BloodLabMeasurement
+import com.nutra.app.domain.model.BloodLabSession
 import com.nutra.app.domain.model.FoodCategory
 import com.nutra.app.domain.model.FoodDietFlags
 import com.nutra.app.domain.model.FoodFeedbackRecord
@@ -18,6 +22,9 @@ import com.nutra.app.domain.model.MealType
 import com.nutra.app.domain.model.MetabolismSnapshotRecord
 import com.nutra.app.domain.model.ServingUnit
 import com.nutra.app.domain.model.ServingUnitLabels
+import com.nutra.app.domain.model.SupplementDefinition
+import com.nutra.app.domain.model.SupplementLogEntry
+import com.nutra.app.domain.model.SupplementNutrientAmount
 import com.nutra.app.domain.model.WeightEntry
 import com.nutra.app.domain.usecase.TurkishTextNormalizer
 import kotlinx.serialization.encodeToString
@@ -68,6 +75,9 @@ data class FoodItemEntity(
     val potassiumMgPer100g: Float? = null,
     val ironMgPer100g: Float? = null,
     val vitaminCMgPer100g: Float? = null,
+    val magnesiumMgPer100g: Float? = null,
+    val zincMgPer100g: Float? = null,
+    val vitaminB12McgPer100g: Float? = null,
     val preparationState: String? = null,
     val allergensCsv: String = "",
     val dietFlagsMask: Int = 0,
@@ -140,6 +150,9 @@ data class FoodItemEntity(
             potassiumMgPer100g = potassiumMgPer100g,
             ironMgPer100g = ironMgPer100g,
             vitaminCMgPer100g = vitaminCMgPer100g,
+            magnesiumMgPer100g = magnesiumMgPer100g,
+            zincMgPer100g = zincMgPer100g,
+            vitaminB12McgPer100g = vitaminB12McgPer100g,
             preparationState = preparationState,
             allergens = parsedAllergens,
             dietFlags = FoodDietFlags.fromBitmask(dietFlagsMask),
@@ -153,7 +166,7 @@ data class FoodItemEntity(
         )
     }
 
-    fun toContentValues(): ContentValues = ContentValues(33).apply {
+    fun toContentValues(): ContentValues = ContentValues(36).apply {
         put("name", name)
         put("subtitle", subtitle)
         put("normalizedSearchText", normalizedSearchText)
@@ -181,6 +194,9 @@ data class FoodItemEntity(
         if (potassiumMgPer100g != null) put("potassiumMgPer100g", potassiumMgPer100g) else putNull("potassiumMgPer100g")
         if (ironMgPer100g != null) put("ironMgPer100g", ironMgPer100g) else putNull("ironMgPer100g")
         if (vitaminCMgPer100g != null) put("vitaminCMgPer100g", vitaminCMgPer100g) else putNull("vitaminCMgPer100g")
+        if (magnesiumMgPer100g != null) put("magnesiumMgPer100g", magnesiumMgPer100g) else putNull("magnesiumMgPer100g")
+        if (zincMgPer100g != null) put("zincMgPer100g", zincMgPer100g) else putNull("zincMgPer100g")
+        if (vitaminB12McgPer100g != null) put("vitaminB12McgPer100g", vitaminB12McgPer100g) else putNull("vitaminB12McgPer100g")
         if (preparationState != null) put("preparationState", preparationState) else putNull("preparationState")
         put("allergensCsv", allergensCsv)
         put("dietFlagsMask", dietFlagsMask)
@@ -219,6 +235,9 @@ data class FoodItemEntity(
             potassiumMgPer100g = item.potassiumMgPer100g,
             ironMgPer100g = item.ironMgPer100g,
             vitaminCMgPer100g = item.vitaminCMgPer100g,
+            magnesiumMgPer100g = item.magnesiumMgPer100g,
+            zincMgPer100g = item.zincMgPer100g,
+            vitaminB12McgPer100g = item.vitaminB12McgPer100g,
             preparationState = item.preparationState,
             allergensCsv = item.allergens.sortedBy { it.name }.joinToString(",") { it.name },
             dietFlagsMask = item.dietFlags.toBitmask(),
@@ -440,6 +459,191 @@ data class MetabolismSnapshotEntity(
             confidenceScore = record.confidenceScore,
             qualityLevel = record.qualityLevel,
             updatedAtMillis = record.updatedAtMillis,
+        )
+    }
+}
+
+@Entity(
+    tableName = "supplement_definitions",
+    indices = [
+        Index(value = ["uid"], unique = true),
+    ],
+)
+data class SupplementDefinitionEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0L,
+    val uid: String,
+    val name: String,
+    val nutrientsJson: String,
+    val isActive: Boolean = true,
+    val sortOrder: Int = 0,
+    val createdAtMillis: Long,
+) {
+    fun toDomain(): SupplementDefinition {
+        val parsed = if (nutrientsJson.isBlank() || nutrientsJson == "[]") {
+            emptyList()
+        } else {
+            runCatching {
+                entityJson.decodeFromString<List<SupplementNutrientAmount>>(nutrientsJson)
+            }.getOrDefault(emptyList())
+        }
+        return SupplementDefinition(
+            id = id,
+            uid = uid,
+            name = name,
+            nutrients = parsed,
+            isActive = isActive,
+            sortOrder = sortOrder,
+            createdAtMillis = createdAtMillis,
+        )
+    }
+
+    companion object {
+        fun fromDomain(item: SupplementDefinition): SupplementDefinitionEntity = SupplementDefinitionEntity(
+            id = item.id,
+            uid = item.uid,
+            name = item.name,
+            nutrientsJson = entityJson.encodeToString(item.nutrients),
+            isActive = item.isActive,
+            sortOrder = item.sortOrder,
+            createdAtMillis = item.createdAtMillis,
+        )
+    }
+}
+
+@Entity(
+    tableName = "supplement_logs",
+    indices = [
+        Index(value = ["dateIso", "definitionId"], unique = true),
+        Index(value = ["dateIso", "timestampMillis"]),
+    ],
+)
+data class SupplementLogEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0L,
+    val dateIso: String,
+    val definitionId: Long,
+    val definitionUid: String,
+    val supplementName: String,
+    val nutrientsJson: String,
+    val timestampMillis: Long,
+) {
+    fun toDomain(): SupplementLogEntry {
+        val parsed = if (nutrientsJson.isBlank() || nutrientsJson == "[]") {
+            emptyList()
+        } else {
+            runCatching {
+                entityJson.decodeFromString<List<SupplementNutrientAmount>>(nutrientsJson)
+            }.getOrDefault(emptyList())
+        }
+        return SupplementLogEntry(
+            id = id,
+            dateIso = dateIso,
+            definitionId = definitionId,
+            definitionUid = definitionUid,
+            supplementName = supplementName,
+            nutrients = parsed,
+            timestampMillis = timestampMillis,
+        )
+    }
+
+    companion object {
+        fun fromDomain(entry: SupplementLogEntry): SupplementLogEntity = SupplementLogEntity(
+            id = entry.id,
+            dateIso = entry.dateIso,
+            definitionId = entry.definitionId,
+            definitionUid = entry.definitionUid,
+            supplementName = entry.supplementName,
+            nutrientsJson = entityJson.encodeToString(entry.nutrients),
+            timestampMillis = entry.timestampMillis,
+        )
+    }
+}
+
+@Entity(
+    tableName = "blood_lab_sessions",
+    indices = [
+        Index(value = ["uid"], unique = true),
+        Index(value = ["dateIso", "createdAtMillis"]),
+    ],
+)
+data class BloodLabSessionEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0L,
+    val uid: String,
+    val dateIso: String,
+    val labName: String? = null,
+    val note: String? = null,
+    val createdAtMillis: Long,
+) {
+    fun toDomain(): BloodLabSession = BloodLabSession(
+        id = id,
+        uid = uid,
+        dateIso = dateIso,
+        labName = labName,
+        note = note,
+        createdAtMillis = createdAtMillis,
+    )
+
+    companion object {
+        fun fromDomain(session: BloodLabSession): BloodLabSessionEntity = BloodLabSessionEntity(
+            id = session.id,
+            uid = session.uid,
+            dateIso = session.dateIso,
+            labName = session.labName,
+            note = session.note,
+            createdAtMillis = session.createdAtMillis,
+        )
+    }
+}
+
+@Entity(
+    tableName = "blood_lab_measurements",
+    indices = [
+        Index(value = ["sessionId", "biomarkerType"], unique = true),
+        Index(value = ["biomarkerType", "dateIso"]),
+        Index(value = ["sessionId"]),
+    ],
+)
+data class BloodLabMeasurementEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0L,
+    val sessionId: Long,
+    val dateIso: String,
+    val biomarkerType: String,
+    val canonicalValue: Float,
+    val displayUnit: String,
+    val customRefMinCanonical: Float? = null,
+    val customRefMaxCanonical: Float? = null,
+    val timestampMillis: Long,
+) {
+    fun toDomain(): BloodLabMeasurement? {
+        val type = BiomarkerType.BY_NAME[biomarkerType] ?: return null
+        val unit = BiomarkerUnit.BY_NAME[displayUnit] ?: type.canonicalUnit
+        return BloodLabMeasurement(
+            id = id,
+            sessionId = sessionId,
+            dateIso = dateIso,
+            biomarkerType = type,
+            canonicalValue = canonicalValue,
+            displayUnit = unit,
+            customRefMinCanonical = customRefMinCanonical,
+            customRefMaxCanonical = customRefMaxCanonical,
+            timestampMillis = timestampMillis,
+        )
+    }
+
+    companion object {
+        fun fromDomain(item: BloodLabMeasurement): BloodLabMeasurementEntity = BloodLabMeasurementEntity(
+            id = item.id,
+            sessionId = item.sessionId,
+            dateIso = item.dateIso,
+            biomarkerType = item.biomarkerType.name,
+            canonicalValue = item.canonicalValue,
+            displayUnit = item.displayUnit.name,
+            customRefMinCanonical = item.customRefMinCanonical,
+            customRefMaxCanonical = item.customRefMaxCanonical,
+            timestampMillis = item.timestampMillis,
         )
     }
 }

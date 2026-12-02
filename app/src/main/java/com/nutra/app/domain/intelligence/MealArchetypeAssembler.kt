@@ -121,22 +121,36 @@ internal object MealArchetypeAssembler {
             val fib = food.fiberPer100g
             if (fib != null && fib >= 2.0f) s += min(16.0, fib * 2.2)
         }
+        var microBonus = 0.0
         if (MicronutrientType.CALCIUM in lowMicronutrients) {
             val ca = food.calciumMgPer100g
-            if (ca != null && ca >= 80f) s += 8.0
+            if (ca != null && ca >= 80f) microBonus += 8.0
         }
         if (MicronutrientType.IRON in lowMicronutrients) {
             val fe = food.ironMgPer100g
-            if (fe != null && fe >= 1.5f) s += 8.0
+            if (fe != null && fe >= 1.5f) microBonus += 8.0
         }
         if (MicronutrientType.POTASSIUM in lowMicronutrients) {
             val k = food.potassiumMgPer100g
-            if (k != null && k >= 250f) s += 7.0
+            if (k != null && k >= 250f) microBonus += 7.0
         }
         if (MicronutrientType.VITAMIN_C in lowMicronutrients) {
             val vc = food.vitaminCMgPer100g
-            if (vc != null && vc >= 15f) s += 7.0
+            if (vc != null && vc >= 15f) microBonus += 7.0
         }
+        if (MicronutrientType.MAGNESIUM in lowMicronutrients) {
+            val mg = food.magnesiumMgPer100g
+            if (mg != null && mg >= 45f) microBonus += 6.0
+        }
+        if (MicronutrientType.ZINC in lowMicronutrients) {
+            val zn = food.zincMgPer100g
+            if (zn != null && zn >= 1.5f) microBonus += 6.0
+        }
+        if (MicronutrientType.VITAMIN_B12 in lowMicronutrients) {
+            val b12 = food.vitaminB12McgPer100g
+            if (b12 != null && b12 >= 0.6f) microBonus += 6.0
+        }
+        s += min(14.0, microBonus)
         if (highSodiumActive) {
             val na = cf.effectiveSodiumMgPer100g
             if (na != null) {

@@ -217,6 +217,9 @@ data class FoodItem(
     val potassiumMgPer100g: Float? = null,
     val ironMgPer100g: Float? = null,
     val vitaminCMgPer100g: Float? = null,
+    val magnesiumMgPer100g: Float? = null,
+    val zincMgPer100g: Float? = null,
+    val vitaminB12McgPer100g: Float? = null,
     val preparationState: String? = null,
     val allergens: Set<AllergenTag> = emptySet(),
     val dietFlags: FoodDietFlags = FoodDietFlags(),
@@ -232,6 +235,9 @@ data class FoodItem(
     val displayUnitSuffix: String
         get() = ServingUnitLabels.normalizedBaseUnit(baseUnit)
 
+    val effectiveSodiumMgPer100g: Float?
+        get() = sodiumMgPer100g ?: saltPer100g?.takeIf { it.isFinite() && it >= 0f }?.let { it * 393.4f }
+
     val hasExtendedDetails: Boolean
         get() = saturatedFatPer100g != null ||
             sugarPer100g != null ||
@@ -241,7 +247,10 @@ data class FoodItem(
             calciumMgPer100g != null ||
             potassiumMgPer100g != null ||
             ironMgPer100g != null ||
-            vitaminCMgPer100g != null
+            vitaminCMgPer100g != null ||
+            magnesiumMgPer100g != null ||
+            zincMgPer100g != null ||
+            vitaminB12McgPer100g != null
 
     val allUnits: List<ServingUnit>
         get() {
@@ -451,6 +460,8 @@ data class UserProfile(
     val dietaryProfile: DietaryProfile = DietaryProfile(),
     val adaptiveMetabolismEnabled: Boolean = true,
     val lastAdaptiveReviewDateIso: String? = null,
+    val micronutrientGoalOverrides: Map<MicronutrientType, Float> = emptyMap(),
+    val hideBloodLabCardOnAnalytics: Boolean = false,
 ) {
     val isAdolescentObservationMode: Boolean
         get() = age < 18

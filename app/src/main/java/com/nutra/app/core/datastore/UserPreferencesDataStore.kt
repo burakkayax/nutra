@@ -19,6 +19,7 @@ import com.nutra.app.domain.model.BiologicalSex
 import com.nutra.app.domain.model.DietaryProfile
 import com.nutra.app.domain.model.GoalType
 import com.nutra.app.domain.model.MacroGoals
+import com.nutra.app.domain.model.MicronutrientType
 import com.nutra.app.domain.model.ThemePreference
 import com.nutra.app.domain.model.UserProfile
 import com.nutra.app.domain.model.WaterReminderSettings
@@ -82,6 +83,16 @@ internal fun sanitizeMacroGoals(goals: MacroGoals): MacroGoals = MacroGoals(
     waterMl = goals.waterMl.coerceIn(1000, 7000),
 )
 
+internal fun sanitizeMicronutrientGoalOverrides(
+    raw: Map<MicronutrientType, Float>,
+): Map<MicronutrientType, Float> = buildMap {
+    for ((type, value) in raw) {
+        if (value.isFinite() && value > 0f) {
+            put(type, value.coerceIn(type.minCustomGoal, type.maxCustomGoal))
+        }
+    }
+}
+
 @Singleton
 open class UserPreferencesDataStore internal constructor(
     private val context: Context,
@@ -122,6 +133,8 @@ open class UserPreferencesDataStore internal constructor(
         val DIETARY_PROFILE_JSON = stringPreferencesKey("dietary_profile_json")
         val ADAPTIVE_METABOLISM_ENABLED = booleanPreferencesKey("adaptive_metabolism_enabled")
         val LAST_ADAPTIVE_REVIEW_DATE_ISO = stringPreferencesKey("last_adaptive_review_date_iso")
+        val MICRONUTRIENT_GOAL_OVERRIDES_JSON = stringPreferencesKey("micronutrient_goal_overrides_json")
+        val HIDE_BLOOD_LAB_CARD_ON_ANALYTICS = booleanPreferencesKey("hide_blood_lab_card_on_analytics")
     }
 
     private companion object {
@@ -242,6 +255,18 @@ open class UserPreferencesDataStore internal constructor(
             ?.let { raw -> runCatching { sanitizeDietaryProfileData(prefsJson.decodeFromString<DietaryProfile>(raw)) }.getOrNull() }
             ?: DietaryProfile()
 
+        val microGoalOverrides = prefs[Keys.MICRONUTRIENT_GOAL_OVERRIDES_JSON]
+            ?.takeIf { it.isNotBlank() }
+            ?.let { raw ->
+                runCatching {
+                    val rawMap = prefsJson.decodeFromString<Map<String, Float>>(raw)
+                    sanitizeMicronutrientGoalOverrides(
+                        rawMap.mapNotNull { (k, v) -> MicronutrientType.BY_NAME[k]?.let { it to v } }.toMap(),
+                    )
+                }.getOrNull()
+            }
+            ?: emptyMap()
+
         return UserProfile(
             sex = sex,
             age = (prefs[Keys.AGE] ?: 28).coerceIn(14, 100),
@@ -258,6 +283,8 @@ open class UserPreferencesDataStore internal constructor(
             dietaryProfile = dietaryProfile,
             adaptiveMetabolismEnabled = prefs[Keys.ADAPTIVE_METABOLISM_ENABLED] ?: true,
             lastAdaptiveReviewDateIso = prefs[Keys.LAST_ADAPTIVE_REVIEW_DATE_ISO]?.takeIf { it.isNotBlank() },
+            micronutrientGoalOverrides = microGoalOverrides,
+            hideBloodLabCardOnAnalytics = prefs[Keys.HIDE_BLOOD_LAB_CARD_ON_ANALYTICS] ?: false,
         )
     }
 
@@ -408,8 +435,58 @@ open class UserPreferencesDataStore internal constructor(
             } else {
                 prefs.remove(Keys.LAST_ADAPTIVE_REVIEW_DATE_ISO)
             }
+            val safeMicroOverrides = sanitizeMicronutrientGoalOverrides(profile.micronutrientGoalOverrides)
+            if (safeMicroOverrides.isEmpty()) {
+                prefs.remove(Keys.MICRONUTRIENT_GOAL_OVERRIDES_JSON)
+            } else {
+                prefs[Keys.MICRONUTRIENT_GOAL_OVERRIDES_JSON] = prefsJson.encodeToString(
+                    safeMicroOverrides.mapKeys { it.key.name },
+                )
+            }
+            prefs[Keys.HIDE_BLOOD_LAB_CARD_ON_ANALYTICS] = profile.hideBloodLabCardOnAnalytics
         }
         applySystemNightMode(profile.themePreference)
+    }
+
+    suspend fun updateMicronutrientGoalOverride(type: MicronutrientType, customTarget: Float?) {
+        editPreferences { prefs ->
+            val current = prefs[Keys.MICRONUTRIENT_GOAL_OVERRIDES_JSON]
+                ?.takeIf { it.isNotBlank() }
+                ?.let { raw ->
+                    runCatching {
+                        prefsJson.decodeFromString<Map<String, Float>>(raw)
+                            .mapNotNull { (k, v) -> MicronutrientType.BY_NAME[k]?.let { it to v } }
+                            .toMap()
+                    }.getOrNull()
+                }
+                .orEmpty()
+                .toMutableMap()
+            if (customTarget == null || !customTarget.isFinite() || customTarget <= 0f) {
+                current.remove(type)
+            } else {
+                current[type] = customTarget.coerceIn(type.minCustomGoal, type.maxCustomGoal)
+            }
+            val sanitized = sanitizeMicronutrientGoalOverrides(current)
+            if (sanitized.isEmpty()) {
+                prefs.remove(Keys.MICRONUTRIENT_GOAL_OVERRIDES_JSON)
+            } else {
+                prefs[Keys.MICRONUTRIENT_GOAL_OVERRIDES_JSON] = prefsJson.encodeToString(
+                    sanitized.mapKeys { it.key.name },
+                )
+            }
+        }
+    }
+
+    suspend fun resetAllMicronutrientGoalOverrides() {
+        editPreferences { prefs ->
+            prefs.remove(Keys.MICRONUTRIENT_GOAL_OVERRIDES_JSON)
+        }
+    }
+
+    suspend fun updateHideBloodLabCardOnAnalytics(hidden: Boolean) {
+        editPreferences { prefs ->
+            prefs[Keys.HIDE_BLOOD_LAB_CARD_ON_ANALYTICS] = hidden
+        }
     }
 
     suspend fun updateDietaryProfile(dietaryProfile: DietaryProfile) {

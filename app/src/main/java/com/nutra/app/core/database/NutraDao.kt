@@ -23,6 +23,24 @@ data class DailyMetabolismIntakeTuple(
     val itemCount: Int,
 )
 
+data class MealLogFoodMicroRow(
+    val dateIso: String,
+    val foodId: Long?,
+    val foodName: String,
+    val calories: Int,
+    val totalGrams: Float,
+    val fiberPer100g: Float?,
+    val saltPer100g: Float?,
+    val sodiumMgPer100g: Float?,
+    val potassiumMgPer100g: Float?,
+    val calciumMgPer100g: Float?,
+    val ironMgPer100g: Float?,
+    val vitaminCMgPer100g: Float?,
+    val magnesiumMgPer100g: Float?,
+    val zincMgPer100g: Float?,
+    val vitaminB12McgPer100g: Float?,
+)
+
 @Dao
 interface NutraDao {
 
@@ -252,4 +270,125 @@ interface NutraDao {
 
     @Query("DELETE FROM metabolism_snapshots")
     suspend fun deleteAllMetabolismSnapshots()
+
+    // --- Micronutrient JOIN projection (retroactive on catalog upgrades) ---
+    @Query(
+        """
+        SELECT m.dateIso AS dateIso,
+               m.foodId AS foodId,
+               m.foodName AS foodName,
+               m.calories AS calories,
+               m.totalGrams AS totalGrams,
+               f.fiberPer100g AS fiberPer100g,
+               f.saltPer100g AS saltPer100g,
+               f.sodiumMgPer100g AS sodiumMgPer100g,
+               f.potassiumMgPer100g AS potassiumMgPer100g,
+               f.calciumMgPer100g AS calciumMgPer100g,
+               f.ironMgPer100g AS ironMgPer100g,
+               f.vitaminCMgPer100g AS vitaminCMgPer100g,
+               f.magnesiumMgPer100g AS magnesiumMgPer100g,
+               f.zincMgPer100g AS zincMgPer100g,
+               f.vitaminB12McgPer100g AS vitaminB12McgPer100g
+        FROM meal_logs m
+        LEFT JOIN food_items f ON m.foodId = f.id
+        WHERE m.dateIso BETWEEN :startDateIso AND :endDateIso
+        ORDER BY m.dateIso ASC, m.timestampMillis ASC
+        """,
+    )
+    fun observeMealLogFoodMicroRowsInRange(
+        startDateIso: String,
+        endDateIso: String,
+    ): Flow<List<MealLogFoodMicroRow>>
+
+    // --- Supplements ---
+    @Query("SELECT * FROM supplement_definitions WHERE isActive = 1 ORDER BY sortOrder ASC, id ASC")
+    fun observeActiveSupplementDefinitions(): Flow<List<SupplementDefinitionEntity>>
+
+    @Query("SELECT * FROM supplement_definitions ORDER BY isActive DESC, sortOrder ASC, id ASC")
+    fun observeAllSupplementDefinitions(): Flow<List<SupplementDefinitionEntity>>
+
+    @Query("SELECT * FROM supplement_definitions ORDER BY sortOrder ASC, id ASC")
+    suspend fun getAllSupplementDefinitionsSnapshot(): List<SupplementDefinitionEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSupplementDefinition(entity: SupplementDefinitionEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSupplementDefinitions(entities: List<SupplementDefinitionEntity>)
+
+    @Update
+    suspend fun updateSupplementDefinition(entity: SupplementDefinitionEntity)
+
+    @Query("UPDATE supplement_definitions SET isActive = :isActive WHERE id = :id")
+    suspend fun updateSupplementDefinitionActive(id: Long, isActive: Boolean)
+
+    @Query("DELETE FROM supplement_definitions WHERE id = :id")
+    suspend fun deleteSupplementDefinitionById(id: Long)
+
+    @Query("DELETE FROM supplement_definitions")
+    suspend fun deleteAllSupplementDefinitions()
+
+    @Query("SELECT * FROM supplement_logs WHERE dateIso = :dateIso ORDER BY timestampMillis ASC")
+    fun observeSupplementLogsForDate(dateIso: String): Flow<List<SupplementLogEntity>>
+
+    @Query("SELECT * FROM supplement_logs WHERE dateIso BETWEEN :startDateIso AND :endDateIso ORDER BY dateIso ASC, timestampMillis ASC")
+    fun observeSupplementLogsInRange(startDateIso: String, endDateIso: String): Flow<List<SupplementLogEntity>>
+
+    @Query("SELECT * FROM supplement_logs ORDER BY dateIso ASC, timestampMillis ASC")
+    suspend fun getAllSupplementLogsSnapshot(): List<SupplementLogEntity>
+
+    @Query("SELECT * FROM supplement_logs WHERE dateIso = :dateIso AND definitionId = :definitionId LIMIT 1")
+    suspend fun findSupplementLog(dateIso: String, definitionId: Long): SupplementLogEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSupplementLog(entity: SupplementLogEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSupplementLogs(entities: List<SupplementLogEntity>)
+
+    @Query("DELETE FROM supplement_logs WHERE dateIso = :dateIso AND definitionId = :definitionId")
+    suspend fun deleteSupplementLog(dateIso: String, definitionId: Long)
+
+    @Query("DELETE FROM supplement_logs")
+    suspend fun deleteAllSupplementLogs()
+
+    // --- Blood Labs ---
+    @Query("SELECT * FROM blood_lab_sessions ORDER BY dateIso DESC, createdAtMillis DESC")
+    fun observeAllBloodLabSessions(): Flow<List<BloodLabSessionEntity>>
+
+    @Query("SELECT * FROM blood_lab_sessions ORDER BY dateIso ASC, createdAtMillis ASC")
+    suspend fun getAllBloodLabSessionsSnapshot(): List<BloodLabSessionEntity>
+
+    @Query("SELECT COUNT(*) FROM blood_lab_sessions")
+    fun observeBloodLabSessionCount(): Flow<Int>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertBloodLabSession(entity: BloodLabSessionEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertBloodLabSessions(entities: List<BloodLabSessionEntity>)
+
+    @Update
+    suspend fun updateBloodLabSession(entity: BloodLabSessionEntity)
+
+    @Query("DELETE FROM blood_lab_sessions WHERE id = :sessionId")
+    suspend fun deleteBloodLabSessionById(sessionId: Long)
+
+    @Query("DELETE FROM blood_lab_sessions")
+    suspend fun deleteAllBloodLabSessions()
+
+    @Query("SELECT * FROM blood_lab_measurements ORDER BY dateIso ASC, timestampMillis ASC")
+    fun observeAllBloodLabMeasurements(): Flow<List<BloodLabMeasurementEntity>>
+
+    @Query("SELECT * FROM blood_lab_measurements ORDER BY dateIso ASC, timestampMillis ASC")
+    suspend fun getAllBloodLabMeasurementsSnapshot(): List<BloodLabMeasurementEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertBloodLabMeasurements(entities: List<BloodLabMeasurementEntity>)
+
+    @Query("DELETE FROM blood_lab_measurements WHERE sessionId = :sessionId")
+    suspend fun deleteBloodLabMeasurementsBySessionId(sessionId: Long)
+
+    @Query("DELETE FROM blood_lab_measurements")
+    suspend fun deleteAllBloodLabMeasurements()
 }

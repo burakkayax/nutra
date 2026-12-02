@@ -6,6 +6,7 @@ import com.nutra.app.domain.model.FoodFeedbackRecord
 import com.nutra.app.domain.model.FoodItem
 import com.nutra.app.domain.model.MealLogItem
 import com.nutra.app.domain.model.MealType
+import com.nutra.app.domain.model.SupplementLogEntry
 import com.nutra.app.domain.model.UserProfile
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -50,6 +51,7 @@ open class MealRecommendationEngine @Inject constructor(
         variationSeed: Int = 0,
         maxResults: Int = 4,
         precomputedEatingProfile: UserEatingProfile? = null,
+        recentSupplementLogs: List<SupplementLogEntry> = emptyList(),
     ): IntelligenceReport {
         val classifiedAll = classifier.classifyCatalog(catalogFoods)
         val eatingProfile = precomputedEatingProfile ?: profileLearner.learn(
@@ -58,6 +60,7 @@ open class MealRecommendationEngine @Inject constructor(
             historicalLogs = historicalLogs,
             feedbackRecords = feedbackRecords,
             today = today,
+            recentSupplementLogs = recentSupplementLogs,
         )
         val budget = calculateMealBudget(
             dailySummary = dailySummary,
@@ -69,16 +72,21 @@ open class MealRecommendationEngine @Inject constructor(
         val eligibilityMatcher = classifier.prepareEligibilityMatcher(profile.dietaryProfile, feedbackByKey)
         val allowed = classifiedAll.filter { cf -> eligibilityMatcher.isEligible(cf) }
 
-        val lowFiberActive = eatingProfile.micronutrientSignals.any {
+        val allowMicronutrientBonus = !profile.dietaryProfile.specialHealthGuardrail && !profile.isAdolescentObservationMode
+        val lowFiberActive = allowMicronutrientBonus && eatingProfile.micronutrientSignals.any {
             it.type == MicronutrientType.FIBER && it.status == NutrientSignalStatus.LOW_RECORDED
         }
-        val highSodiumActive = eatingProfile.micronutrientSignals.any {
+        val highSodiumActive = allowMicronutrientBonus && eatingProfile.micronutrientSignals.any {
             it.type == MicronutrientType.SODIUM && it.status == NutrientSignalStatus.ELEVATED_RECORDED
         }
-        val lowMicronutrients = eatingProfile.micronutrientSignals
-            .filter { it.status == NutrientSignalStatus.LOW_RECORDED }
-            .map { it.type }
-            .toSet()
+        val lowMicronutrients = if (allowMicronutrientBonus) {
+            eatingProfile.micronutrientSignals
+                .filter { it.status == NutrientSignalStatus.LOW_RECORDED }
+                .map { it.type }
+                .toSet()
+        } else {
+            emptySet()
+        }
 
         val prioritizedMicroNote = when {
             lowFiberActive ->

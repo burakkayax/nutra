@@ -18,6 +18,7 @@ import com.nutra.app.domain.model.FoodFeedbackRecord
 import com.nutra.app.domain.model.FoodItem
 import com.nutra.app.domain.model.MealLogItem
 import com.nutra.app.domain.model.MealType
+import com.nutra.app.domain.model.SupplementLogEntry
 import com.nutra.app.domain.model.UserProfile
 import com.nutra.app.domain.repository.NutritionRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -86,6 +87,7 @@ private data class DateScopedData(
     val selectedDate: LocalDate,
     val summary: DailyNutritionSummary,
     val logs: List<MealLogItem>,
+    val recentSupplements: List<SupplementLogEntry>,
 )
 
 private data class BaseRecommendationContext(
@@ -116,17 +118,19 @@ class IntelligenceViewModel @Inject constructor(
     private val feedbackSeq = AtomicLong(0L)
     private val isLoggingGuard = AtomicBoolean(false)
 
-    // Atomic date-scoped pair that NEVER subscribes to water_logs so water taps never wake this pipeline!
+    // Atomic date-scoped triple that NEVER subscribes to water_logs so water taps never wake this pipeline!
     private val dateScopedDataFlow = selectedDateFlow.flatMapLatest { date ->
         val dateIso = date.toString()
         combine(
             nutritionRepository.observeDailySummaryWithoutWater(dateIso),
             nutritionRepository.observeMealLogsInRange(date.minusDays(90).toString(), dateIso),
-        ) { summary, logs ->
+            nutritionRepository.observeSupplementLogsInRange(date.minusDays(6), date),
+        ) { summary, logs, recentSupps ->
             DateScopedData(
                 selectedDate = date,
                 summary = summary,
                 logs = logs,
+                recentSupplements = recentSupps,
             )
         }
     }
@@ -145,6 +149,7 @@ class IntelligenceViewModel @Inject constructor(
                 goals = p.goals.copy(waterMl = 2500),
                 onboardingCompleted = true,
                 dietaryProfile = p.dietaryProfile,
+                micronutrientGoalOverrides = p.micronutrientGoalOverrides,
             )
         }
         .distinctUntilChanged()
@@ -186,6 +191,7 @@ class IntelligenceViewModel @Inject constructor(
             today = dateData.selectedDate,
             variationSeed = 0,
             maxResults = 4,
+            recentSupplementLogs = dateData.recentSupplements,
         )
         BaseRecommendationContext(
             profile = profile,

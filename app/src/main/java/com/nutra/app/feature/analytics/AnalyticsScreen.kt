@@ -47,6 +47,7 @@ import com.nutra.app.core.designsystem.NutraContentMaxWidth
 import com.nutra.app.core.designsystem.NutraDivider
 import com.nutra.app.core.designsystem.NutraDot
 import com.nutra.app.core.designsystem.NutraScreenHeader
+import com.nutra.app.core.designsystem.NutraSectionHeader
 import com.nutra.app.core.designsystem.NutraSegmentedControl
 import com.nutra.app.core.designsystem.NutraSkeletonBar
 import com.nutra.app.core.designsystem.NutraSnackbarHost
@@ -59,7 +60,9 @@ import com.nutra.app.core.designsystem.rememberAccessibleSnackbarTimeout
 import com.nutra.app.core.designsystem.rememberHeaderCollapseFraction
 import com.nutra.app.core.designsystem.rememberSkeletonPulseAlpha
 import com.nutra.app.domain.model.MacroGoals
+import com.nutra.app.feature.bloodlabs.BloodLabSummaryCard
 import com.nutra.app.feature.metabolism.MetabolismSummaryCard
+import com.nutra.app.feature.micronutrients.MicronutrientSummaryCard
 import kotlin.math.roundToInt
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.delay
@@ -71,9 +74,14 @@ fun AnalyticsScreen(
     scrollToTopTrigger: Int = 0,
     onOpenMetabolismDetail: () -> Unit = {},
     onOpenWeightHistory: () -> Unit = {},
+    onOpenMicronutrientDetail: () -> Unit = {},
+    onOpenBloodLabDetail: (openQuickAdd: Boolean) -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val metabolismAnalysis by viewModel.metabolismAnalysis.collectAsStateWithLifecycle()
+    val micronutrientAnalysis by viewModel.micronutrientAnalysis.collectAsStateWithLifecycle()
+    val bloodLabAnalysis by viewModel.bloodLabAnalysis.collectAsStateWithLifecycle()
+    val hideBloodLabCard by viewModel.hideBloodLabCard.collectAsStateWithLifecycle()
     val layoutDirection = LocalLayoutDirection.current
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
@@ -173,6 +181,16 @@ fun AnalyticsScreen(
                             )
                         }
 
+                        val microAnalysis = micronutrientAnalysis
+                        if (microAnalysis != null) {
+                            item(key = "micronutrient_summary", contentType = "micronutrient_summary") {
+                                MicronutrientSummaryCard(
+                                    analysis = microAnalysis,
+                                    onOpenDetail = onOpenMicronutrientDetail,
+                                )
+                            }
+                        }
+
                         val analysis = metabolismAnalysis
                         if (analysis != null) {
                             item(key = "adaptive_metabolism", contentType = "adaptive_metabolism") {
@@ -220,6 +238,23 @@ fun AnalyticsScreen(
                                 onRevealRangeAnimated = onRevealWaterRange,
                                 onScrub = viewModel::updateScrubbedWaterIndex,
                             )
+                        }
+
+                        if (!hideBloodLabCard || bloodLabAnalysis.hasAnyRecords) {
+                            item(key = "long_term_health_section", contentType = "blood_lab_summary") {
+                                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    NutraSectionHeader(
+                                        title = "Uzun vadeli sağlık",
+                                        supportingText = "Tüm zamanlar",
+                                    )
+                                    BloodLabSummaryCard(
+                                        analysis = bloodLabAnalysis,
+                                        onOpenDetail = { onOpenBloodLabDetail(false) },
+                                        onQuickAddSession = { onOpenBloodLabDetail(true) },
+                                        onHideCard = viewModel::hideBloodLabCardOnAnalytics,
+                                    )
+                                }
+                            }
                         }
                     }
 

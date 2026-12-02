@@ -24,14 +24,14 @@ class TurkishFoodCatalogV3QualityTest {
         val raw = stream!!.bufferedReader(Charsets.UTF_8).use { it.readText() }
         val root = Json.parseToJsonElement(raw).jsonObject
 
-        assertEquals(3, root.getValue("catalogVersion").jsonPrimitive.int)
+        assertEquals(TurkishFoodSeedCatalog.CURRENT_CATALOG_VERSION, root.getValue("catalogVersion").jsonPrimitive.int)
         val foods = root.getValue("foods").jsonArray
         assertEquals(621, foods.size)
 
         for (elem in foods) {
             val obj = elem.jsonObject
-            assertTrue("Every v3 food must have explicit allergens array", obj.containsKey("allergens"))
-            assertTrue("Every v3 food must have explicit dietFlags array", obj.containsKey("dietFlags"))
+            assertTrue("Every v4 food must have explicit allergens array", obj.containsKey("allergens"))
+            assertTrue("Every v4 food must have explicit dietFlags array", obj.containsKey("dietFlags"))
         }
     }
 
@@ -42,9 +42,34 @@ class TurkishFoodCatalogV3QualityTest {
 
         val byCode = foods.associateBy { it.catalogCode }
         var barcodeCount = 0
+        var genericCount = 0
+        var genericWithMgZnB12 = 0
         for (food in foods) {
             assertTrue("${food.catalogCode} must have allergenVerified=true", food.allergenVerified)
-            assertEquals("${food.catalogCode} must have catalogVersion=3", 3, food.catalogVersion)
+            assertEquals(
+                "${food.catalogCode} must have catalogVersion=${TurkishFoodSeedCatalog.CURRENT_CATALOG_VERSION}",
+                TurkishFoodSeedCatalog.CURRENT_CATALOG_VERSION,
+                food.catalogVersion,
+            )
+            if (food.brand.isNullOrBlank()) {
+                genericCount++
+                if (food.magnesiumMgPer100g != null && food.zincMgPer100g != null && food.vitaminB12McgPer100g != null) {
+                    genericWithMgZnB12++
+                }
+                if (!food.dietFlags.containsAnimalProduct) {
+                    assertEquals(
+                        "Plant-only generic food ${food.catalogCode} (${food.name}) must have B12 == 0",
+                        0f,
+                        food.vitaminB12McgPer100g ?: 0f,
+                        0.001f,
+                    )
+                }
+            } else if (food.saltPer100g != null) {
+                assertNotNull(
+                    "Branded food ${food.catalogCode} with salt must have derived sodiumMg",
+                    food.sodiumMgPer100g,
+                )
+            }
             assertTrue(
                 "${food.catalogCode} (${food.name}) defaultUnitLabel exceeds 20 chars: '${food.defaultUnitLabel}'",
                 food.defaultUnitLabel.length <= 20,
@@ -81,6 +106,20 @@ class TurkishFoodCatalogV3QualityTest {
         }
 
         assertEquals(100, barcodeCount)
+        assertEquals(410, genericCount)
+        assertEquals("All 410 generic Turkish foods must include Mg, Zn, and B12 in catalog v4", 410, genericWithMgZnB12)
+
+        // Spot-check critical v4 micronutrients
+        val pumpkinSeed = byCode.getValue("TR0327")
+        assertTrue((pumpkinSeed.magnesiumMgPer100g ?: 0f) >= 500f)
+        assertTrue((pumpkinSeed.zincMgPer100g ?: 0f) >= 7f)
+        assertEquals(0f, pumpkinSeed.vitaminB12McgPer100g ?: -1f, 0.001f)
+
+        val salmon = byCode.getValue("TR0183")
+        assertTrue((salmon.vitaminB12McgPer100g ?: 0f) >= 2.0f)
+
+        val liver = byCode.getValue("TR0832")
+        assertTrue((liver.vitaminB12McgPer100g ?: 0f) >= 50f)
 
         // Spot-check critical v3 corrections
         val oliveOil = byCode.getValue("TR0338")

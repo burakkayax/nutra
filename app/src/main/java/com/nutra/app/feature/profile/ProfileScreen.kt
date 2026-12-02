@@ -67,6 +67,7 @@ import com.nutra.app.core.designsystem.NutraSnackbarTone
 import com.nutra.app.core.designsystem.NutraStickyHeaderTopReservedPadding
 import com.nutra.app.core.designsystem.NutraStickyScreenHeader
 import com.nutra.app.core.designsystem.NutraSwitch
+import com.nutra.app.core.designsystem.NutraSwitchRow
 import com.nutra.app.core.designsystem.NutraTheme
 import com.nutra.app.core.designsystem.rememberAccessibleSnackbarTimeout
 import com.nutra.app.core.designsystem.rememberHeaderCollapseFraction
@@ -86,8 +87,12 @@ fun ProfileScreen(
     onOpenDailyGoals: () -> Unit = {},
     onOpenWaterReminder: () -> Unit = {},
     onOpenDietaryPreferences: () -> Unit = {},
+    onOpenSupplementManager: () -> Unit = {},
+    onOpenBloodLabDetail: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val hasBloodLabs by viewModel.hasBloodLabSessions.collectAsStateWithLifecycle()
+    val activeSupplementCount by viewModel.activeSupplementCount.collectAsStateWithLifecycle()
     val reducedMotion = NutraTheme.reducedMotion
     Crossfade(
         targetState = state.isLoading,
@@ -99,6 +104,8 @@ fun ProfileScreen(
         } else {
             ProfileLoadedContent(
                 state = state,
+                hasBloodLabs = hasBloodLabs,
+                activeSupplementCount = activeSupplementCount,
                 viewModel = viewModel,
                 contentPadding = contentPadding,
                 scrollToTopTrigger = scrollToTopTrigger,
@@ -106,6 +113,8 @@ fun ProfileScreen(
                 onOpenDailyGoals = onOpenDailyGoals,
                 onOpenWaterReminder = onOpenWaterReminder,
                 onOpenDietaryPreferences = onOpenDietaryPreferences,
+                onOpenSupplementManager = onOpenSupplementManager,
+                onOpenBloodLabDetail = onOpenBloodLabDetail,
             )
         }
     }
@@ -114,6 +123,8 @@ fun ProfileScreen(
 @Composable
 private fun ProfileLoadedContent(
     state: ProfileUiState,
+    hasBloodLabs: Boolean,
+    activeSupplementCount: Int,
     viewModel: ProfileViewModel,
     contentPadding: PaddingValues,
     scrollToTopTrigger: Int,
@@ -121,6 +132,8 @@ private fun ProfileLoadedContent(
     onOpenDailyGoals: () -> Unit,
     onOpenWaterReminder: () -> Unit,
     onOpenDietaryPreferences: () -> Unit,
+    onOpenSupplementManager: () -> Unit,
+    onOpenBloodLabDetail: () -> Unit,
 ) {
     val colors = NutraTheme.colors
     val reducedMotion = NutraTheme.reducedMotion
@@ -145,11 +158,18 @@ private fun ProfileLoadedContent(
         }
     }
 
+    var showExportPrivacyDialog by remember { mutableStateOf(false) }
+    var includeBloodLabsInExport by remember { mutableStateOf(true) }
+
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
         if (uri != null) {
-            viewModel.exportBackupToUri(context.contentResolver, uri)
+            viewModel.exportBackupToUri(
+                contentResolver = context.contentResolver,
+                uri = uri,
+                includeBloodLabs = includeBloodLabsInExport,
+            )
         }
     }
 
@@ -367,6 +387,66 @@ private fun ProfileLoadedContent(
                             },
                             onClick = onOpenDietaryPreferences,
                         )
+
+                        NutraDivider(startIndent = 54.dp)
+
+                        NutraListRow(
+                            title = "Takviyelerim",
+                            subtitle = if (activeSupplementCount > 0) {
+                                "$activeSupplementCount aktif günlük takviye"
+                            } else {
+                                "Günlük vitamin/mineral check-in listesi"
+                            },
+                            leading = {
+                                NutraIconBadge(
+                                    icon = NutraIcons.WbSunny,
+                                    tint = colors.textPrimary,
+                                    container = colors.surfaceMuted,
+                                )
+                            },
+                            trailing = {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = colors.textTertiary,
+                                )
+                            },
+                            onClick = onOpenSupplementManager,
+                        )
+
+                        NutraDivider(startIndent = 54.dp)
+
+                        NutraListRow(
+                            title = "Kan tahlilleri",
+                            subtitle = when {
+                                profile.hideBloodLabCardOnAnalytics && !hasBloodLabs ->
+                                    "İlerleme'de gizli · açmak için dokun"
+                                hasBloodLabs ->
+                                    "Ferritin, B12, D vitamini ve diğer kayıtlar"
+                                else ->
+                                    "Uzun vadeli biyobelirteç takibi"
+                            },
+                            leading = {
+                                NutraIconBadge(
+                                    icon = NutraIcons.TrendingUp,
+                                    tint = colors.textPrimary,
+                                    container = colors.surfaceMuted,
+                                )
+                            },
+                            trailing = {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = colors.textTertiary,
+                                )
+                            },
+                            onClick = {
+                                if (profile.hideBloodLabCardOnAnalytics) {
+                                    viewModel.showBloodLabCardOnAnalytics()
+                                }
+                                onOpenBloodLabDetail()
+                            },
+                        )
                     }
                 }
             }
@@ -471,7 +551,15 @@ private fun ProfileLoadedContent(
                             onClick = if (state.isBackupBusy) {
                                 null
                             } else {
-                                { exportLauncher.launch("nutra_yedek_${LocalDate.now()}.json") }
+                                {
+                                    if (hasBloodLabs) {
+                                        includeBloodLabsInExport = true
+                                        showExportPrivacyDialog = true
+                                    } else {
+                                        includeBloodLabsInExport = false
+                                        exportLauncher.launch("nutra_yedek_${LocalDate.now()}.json")
+                                    }
+                                }
                             },
                         )
 
@@ -548,6 +636,28 @@ private fun ProfileLoadedContent(
         )
     }
 
+    if (showExportPrivacyDialog) {
+        NutraDialog(
+            onDismissRequest = { showExportPrivacyDialog = false },
+            title = "Verileri dışa aktar",
+            message = "JSON yedek dosyası şifrelenmemiş düz metin olarak kaydedilir.",
+            confirmText = "Devam et",
+            onConfirm = {
+                showExportPrivacyDialog = false
+                exportLauncher.launch("nutra_yedek_${LocalDate.now()}.json")
+            },
+            dismissText = "Vazgeç",
+            onDismiss = { showExportPrivacyDialog = false },
+        ) {
+            NutraSwitchRow(
+                title = "Kan tahlillerini yedeğe dahil et",
+                subtitle = "Düz JSON dosyası hassas sağlık verisi içerir; istemezsen kapatabilirsin",
+                checked = includeBloodLabsInExport,
+                onCheckedChange = { includeBloodLabsInExport = it },
+            )
+        }
+    }
+
     val report = state.pendingImportReport
     if (report != null) {
         val summaryLines = buildList {
@@ -556,6 +666,12 @@ private fun ProfileLoadedContent(
             add("${NutraFormatters.formatInt(report.validWeightEntries)} tartı kaydı")
             if (report.validCustomFoods > 0) {
                 add("${NutraFormatters.formatInt(report.validCustomFoods)} özel besin")
+            }
+            if (report.validSupplementDefinitions > 0 || report.validSupplementLogs > 0) {
+                add("${NutraFormatters.formatInt(report.validSupplementDefinitions)} takviye · ${NutraFormatters.formatInt(report.validSupplementLogs)} gün kaydı")
+            }
+            if (report.validBloodLabSessions > 0) {
+                add("${NutraFormatters.formatInt(report.validBloodLabSessions)} kan tahlili (${NutraFormatters.formatInt(report.validBloodLabMeasurements)} değer)")
             }
         }.joinToString(" · ")
 

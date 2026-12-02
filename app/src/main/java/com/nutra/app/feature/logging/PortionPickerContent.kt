@@ -449,6 +449,9 @@ private fun ExtendedNutritionDetailsCard(
             addIfPresent("Potasyum", food.potassiumMgPer100g, "mg")
             addIfPresent("Demir", food.ironMgPer100g, "mg")
             addIfPresent("C vitamini", food.vitaminCMgPer100g, "mg")
+            addIfPresent("Magnezyum", food.magnesiumMgPer100g, "mg")
+            addIfPresent("Çinko", food.zincMgPer100g, "mg")
+            addIfPresent("B12", food.vitaminB12McgPer100g, "mcg")
         }
     }
 

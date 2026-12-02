@@ -2,12 +2,16 @@ package com.nutra.app.domain.repository
 
 import androidx.annotation.VisibleForTesting
 import androidx.compose.runtime.Immutable
+import com.nutra.app.domain.model.BloodLabMeasurement
+import com.nutra.app.domain.model.BloodLabSessionWithMeasurements
 import com.nutra.app.domain.model.FoodFeedbackRecord
 import com.nutra.app.domain.model.FoodItem
 import com.nutra.app.domain.model.GoalHistoryEntry
 import com.nutra.app.domain.model.MealLogItem
 import com.nutra.app.domain.model.ServingUnit
 import com.nutra.app.domain.model.ServingUnitLabels
+import com.nutra.app.domain.model.SupplementDefinition
+import com.nutra.app.domain.model.SupplementLogEntry
 import com.nutra.app.domain.model.UserProfile
 import com.nutra.app.domain.model.WeightEntry
 import com.nutra.app.domain.usecase.TurkishTextNormalizer
@@ -28,6 +32,10 @@ data class NutraBackupPayload(
     val weightEntries: List<WeightEntry>,
     val goalHistory: List<GoalHistoryEntry> = emptyList(),
     val foodFeedback: List<FoodFeedbackRecord> = emptyList(),
+    val supplementDefinitions: List<SupplementDefinition> = emptyList(),
+    val supplementLogs: List<SupplementLogEntry> = emptyList(),
+    val bloodLabSessions: List<BloodLabSessionWithMeasurements> = emptyList(),
+    val includesBloodLabs: Boolean = false,
 )
 
 @Immutable
@@ -48,10 +56,18 @@ data class BackupValidationReport(
     val warnings: List<String>,
     val blockingError: String?,
     val validFavoriteFoods: Int = 0,
+    val validSupplementDefinitions: Int = 0,
+    val skippedSupplementDefinitions: Int = 0,
+    val validSupplementLogs: Int = 0,
+    val skippedSupplementLogs: Int = 0,
+    val validBloodLabSessions: Int = 0,
+    val skippedBloodLabSessions: Int = 0,
+    val validBloodLabMeasurements: Int = 0,
 ) {
     val totalSkippedCount: Int
         get() = skippedCustomFoods + skippedMealLogs + skippedWaterDays +
-            skippedWeightEntries + skippedGoalHistory + skippedFoodFeedback
+            skippedWeightEntries + skippedGoalHistory + skippedFoodFeedback +
+            skippedSupplementDefinitions + skippedSupplementLogs + skippedBloodLabSessions
 
     @VisibleForTesting
     val hasWarnings: Boolean
@@ -59,7 +75,7 @@ data class BackupValidationReport(
 }
 
 internal const val MIN_SUPPORTED_BACKUP_VERSION = 1
-internal const val SUPPORTED_BACKUP_VERSION = 2
+internal const val SUPPORTED_BACKUP_VERSION = 3
 internal const val MAX_BACKUP_BYTES = 20 * 1024 * 1024 // 20 MiB
 internal const val MAX_JSON_NESTING_DEPTH = 16
 
@@ -170,6 +186,15 @@ internal fun analyzeBackupPayload(payload: NutraBackupPayload): BackupValidation
     val skippedGoals = payload.goalHistory.size - validGoals
     val validFeedback = payload.foodFeedback.count { it.foodKey.isNotBlank() }
     val skippedFeedback = payload.foodFeedback.size - validFeedback
+    val validSuppDefs = payload.supplementDefinitions.count(::isValidBackupSupplementDefinition)
+    val skippedSuppDefs = payload.supplementDefinitions.size - validSuppDefs
+    val validSuppLogs = payload.supplementLogs.count(::isValidBackupSupplementLog)
+    val skippedSuppLogs = payload.supplementLogs.size - validSuppLogs
+    val validLabSessions = payload.bloodLabSessions.count(::isValidBackupBloodLabSession)
+    val skippedLabSessions = payload.bloodLabSessions.size - validLabSessions
+    val validLabMeasurements = payload.bloodLabSessions
+        .filter(::isValidBackupBloodLabSession)
+        .sumOf { bundle -> bundle.measurements.count(::isValidBackupBloodLabMeasurement) }
 
     if (blockingError == null) {
         if (payload.mealLogs.isNotEmpty() && validMeals == 0) {
@@ -180,6 +205,8 @@ internal fun analyzeBackupPayload(payload: NutraBackupPayload): BackupValidation
             blockingError = "Yedek dosyasındaki kilo kayıtları geçersiz veya bozuk."
         } else if (payload.goalHistory.isNotEmpty() && validGoals == 0) {
             blockingError = "Yedek dosyasındaki hedef geçmişi geçersiz veya bozuk."
+        } else if (payload.bloodLabSessions.isNotEmpty() && validLabSessions == 0) {
+            blockingError = "Yedek dosyasındaki kan tahlili kayıtları geçersiz veya bozuk."
         }
     }
 
@@ -189,6 +216,9 @@ internal fun analyzeBackupPayload(payload: NutraBackupPayload): BackupValidation
     if (skippedCustom > 0) warnings.add("$skippedCustom geçersiz özel besin atlanacak.")
     if (skippedGoals > 0) warnings.add("$skippedGoals geçersiz hedef geçmişi kaydı atlanacak.")
     if (skippedFeedback > 0) warnings.add("$skippedFeedback geçersiz geri bildirim kaydı atlanacak.")
+    if (skippedSuppDefs > 0) warnings.add("$skippedSuppDefs geçersiz takviye tanımı atlanacak.")
+    if (skippedSuppLogs > 0) warnings.add("$skippedSuppLogs geçersiz takviye kaydı atlanacak.")
+    if (skippedLabSessions > 0) warnings.add("$skippedLabSessions geçersiz kan tahlili oturumu atlanacak.")
 
     return BackupValidationReport(
         payload = payload,
@@ -207,6 +237,13 @@ internal fun analyzeBackupPayload(payload: NutraBackupPayload): BackupValidation
         warnings = warnings,
         blockingError = blockingError,
         validFavoriteFoods = validFavorites,
+        validSupplementDefinitions = validSuppDefs,
+        skippedSupplementDefinitions = skippedSuppDefs,
+        validSupplementLogs = validSuppLogs,
+        skippedSupplementLogs = skippedSuppLogs,
+        validBloodLabSessions = validLabSessions,
+        skippedBloodLabSessions = skippedLabSessions,
+        validBloodLabMeasurements = validLabMeasurements,
     )
 }
 
@@ -230,6 +267,24 @@ internal fun isValidBackupWeightEntry(entry: WeightEntry): Boolean =
 
 internal fun isValidBackupIsoDate(dateIso: String): Boolean =
     runCatching { LocalDate.parse(dateIso) }.isSuccess
+
+internal fun isValidBackupSupplementDefinition(def: SupplementDefinition): Boolean =
+    def.name.isNotBlank() &&
+        def.nutrients.any { it.type.trackInSupplements && it.amount.isFinite() && it.amount > 0f }
+
+internal fun isValidBackupSupplementLog(log: SupplementLogEntry): Boolean =
+    isValidBackupIsoDate(log.dateIso) &&
+        log.supplementName.isNotBlank() &&
+        log.nutrients.any { it.type.trackInSupplements && it.amount.isFinite() && it.amount > 0f }
+
+internal fun isValidBackupBloodLabMeasurement(m: BloodLabMeasurement): Boolean =
+    isValidBackupIsoDate(m.dateIso) &&
+        m.canonicalValue.isFinite() &&
+        m.canonicalValue > 0f
+
+internal fun isValidBackupBloodLabSession(bundle: BloodLabSessionWithMeasurements): Boolean =
+    isValidBackupIsoDate(bundle.session.dateIso) &&
+        bundle.measurements.any(::isValidBackupBloodLabMeasurement)
 
 internal fun sanitizeImportedGoalHistory(entry: GoalHistoryEntry): GoalHistoryEntry {
     val safeTargetWeight = (if (entry.targetWeightKg.isFinite()) entry.targetWeightKg else 70f).coerceIn(30f, 300f)
@@ -313,6 +368,9 @@ internal fun sanitizeImportedCustomFood(
     potassiumMgPer100g = sanitizeOptionalNutrient(raw.potassiumMgPer100g, 20_000f),
     ironMgPer100g = sanitizeOptionalNutrient(raw.ironMgPer100g, 5_000f),
     vitaminCMgPer100g = sanitizeOptionalNutrient(raw.vitaminCMgPer100g, 10_000f),
+    magnesiumMgPer100g = sanitizeOptionalNutrient(raw.magnesiumMgPer100g, 5_000f),
+    zincMgPer100g = sanitizeOptionalNutrient(raw.zincMgPer100g, 1_000f),
+    vitaminB12McgPer100g = sanitizeOptionalNutrient(raw.vitaminB12McgPer100g, 1_000f),
     isCustom = true,
     catalogCode = null,
     allergenVerified = false,

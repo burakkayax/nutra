@@ -2,18 +2,28 @@ package com.nutra.app.domain.repository
 
 import android.content.Context
 import androidx.room.withTransaction
+import com.nutra.app.core.database.BloodLabMeasurementEntity
+import com.nutra.app.core.database.BloodLabSessionEntity
 import com.nutra.app.core.database.DailyMealTotalsTuple
 import com.nutra.app.core.database.FoodFeedbackEntity
 import com.nutra.app.core.database.FoodItemEntity
 import com.nutra.app.core.database.GoalHistoryEntity
 import com.nutra.app.core.database.MealLogEntity
+import com.nutra.app.core.database.MealLogFoodMicroRow
 import com.nutra.app.core.database.MetabolismSnapshotEntity
 import com.nutra.app.core.database.NutraDao
 import com.nutra.app.core.database.NutraDatabase
+import com.nutra.app.core.database.SupplementDefinitionEntity
+import com.nutra.app.core.database.SupplementLogEntity
 import com.nutra.app.core.database.WeightLogEntity
 import com.nutra.app.core.datastore.UserPreferencesDataStore
+import com.nutra.app.domain.bloodlab.BloodLabReferencePolicy
 import com.nutra.app.domain.metabolism.DailyIntakeObservation
 import com.nutra.app.domain.model.AppResult
+import com.nutra.app.domain.model.BloodLabEntryDraft
+import com.nutra.app.domain.model.BloodLabMeasurement
+import com.nutra.app.domain.model.BloodLabSession
+import com.nutra.app.domain.model.BloodLabSessionWithMeasurements
 import com.nutra.app.domain.model.ComboFoodEntry
 import com.nutra.app.domain.model.DailyAnalyticsPoint
 import com.nutra.app.domain.model.DailyNutritionSummary
@@ -29,6 +39,9 @@ import com.nutra.app.domain.model.MealSummary
 import com.nutra.app.domain.model.MealType
 import com.nutra.app.domain.model.MetabolismSnapshotRecord
 import com.nutra.app.domain.model.ServingUnitLabels
+import com.nutra.app.domain.model.SupplementDefinition
+import com.nutra.app.domain.model.SupplementLogEntry
+import com.nutra.app.domain.model.SupplementNutrientAmount
 import com.nutra.app.domain.model.UserProfile
 import com.nutra.app.domain.model.WeightEntry
 import com.nutra.app.domain.usecase.TurkishTextNormalizer
@@ -832,8 +845,262 @@ open class NutritionRepository internal constructor(
         }
     }
 
-    suspend fun exportBackupToStream(outputStream: OutputStream): AppResult<Unit> =
-        backupManager.exportBackupToStream(outputStream)
+    private val bloodLabReferencePolicy = BloodLabReferencePolicy()
+
+    fun observeMealMicroRowsInRange(
+        startDate: LocalDate,
+        endDate: LocalDate,
+    ): Flow<List<MealLogFoodMicroRow>> =
+        nutraDao.observeMealLogFoodMicroRowsInRange(startDate.toString(), endDate.toString())
+            .distinctUntilChanged()
+            .flowOn(Dispatchers.Default)
+
+    fun observeActiveSupplementDefinitions(): Flow<List<SupplementDefinition>> =
+        nutraDao.observeActiveSupplementDefinitions()
+            .map { list -> list.map { it.toDomain() } }
+            .distinctUntilChanged()
+            .flowOn(Dispatchers.Default)
+
+    fun observeAllSupplementDefinitions(): Flow<List<SupplementDefinition>> =
+        nutraDao.observeAllSupplementDefinitions()
+            .map { list -> list.map { it.toDomain() } }
+            .distinctUntilChanged()
+            .flowOn(Dispatchers.Default)
+
+    fun observeSupplementLogsForDate(dateIso: String): Flow<List<SupplementLogEntry>> =
+        nutraDao.observeSupplementLogsForDate(dateIso)
+            .map { list -> list.map { it.toDomain() } }
+            .distinctUntilChanged()
+            .flowOn(Dispatchers.Default)
+
+    fun observeSupplementLogsInRange(
+        startDate: LocalDate,
+        endDate: LocalDate,
+    ): Flow<List<SupplementLogEntry>> =
+        nutraDao.observeSupplementLogsInRange(startDate.toString(), endDate.toString())
+            .map { list -> list.map { it.toDomain() } }
+            .distinctUntilChanged()
+            .flowOn(Dispatchers.Default)
+
+    suspend fun saveSupplementDefinition(
+        name: String,
+        nutrients: List<SupplementNutrientAmount>,
+        existingId: Long? = null,
+        existingUid: String? = null,
+        isActive: Boolean = true,
+    ): Long = withContext(Dispatchers.IO) {
+        val cleanName = name.trim().take(60)
+        val cleanNutrients = nutrients
+            .filter { it.type.trackInSupplements && it.amount.isFinite() && it.amount > 0f }
+            .groupBy { it.type }
+            .map { (type, list) ->
+                SupplementNutrientAmount(
+                    type = type,
+                    amount = list.sumOf { it.amount.toDouble() }.toFloat().coerceAtMost(type.maxCustomGoal * 10f),
+                )
+            }
+        require(cleanName.isNotBlank() && cleanNutrients.isNotEmpty()) {
+            "Takviye adı ve en az bir geçerli mikrobesin dozu gereklidir."
+        }
+        storageMutex.withLock {
+            val uid = existingUid?.takeIf { it.isNotBlank() } ?: "SUPP_${UUID.randomUUID()}"
+            val now = System.currentTimeMillis()
+            if (existingId != null && existingId > 0L) {
+                val entity = SupplementDefinitionEntity.fromDomain(
+                    SupplementDefinition(
+                        id = existingId,
+                        uid = uid,
+                        name = cleanName,
+                        nutrients = cleanNutrients,
+                        isActive = isActive,
+                        sortOrder = 0,
+                        createdAtMillis = now,
+                    ),
+                )
+                nutraDao.updateSupplementDefinition(entity)
+                existingId
+            } else {
+                val existingAll = nutraDao.getAllSupplementDefinitionsSnapshot()
+                val nextOrder = (existingAll.maxOfOrNull { it.sortOrder } ?: -1) + 1
+                nutraDao.insertSupplementDefinition(
+                    SupplementDefinitionEntity.fromDomain(
+                        SupplementDefinition(
+                            id = 0L,
+                            uid = uid,
+                            name = cleanName,
+                            nutrients = cleanNutrients,
+                            isActive = isActive,
+                            sortOrder = nextOrder,
+                            createdAtMillis = now,
+                        ),
+                    ),
+                )
+            }
+        }
+    }
+
+    suspend fun setSupplementDefinitionActive(id: Long, isActive: Boolean) = withContext(Dispatchers.IO) {
+        if (id <= 0L) return@withContext
+        storageMutex.withLock {
+            nutraDao.updateSupplementDefinitionActive(id, isActive)
+        }
+    }
+
+    suspend fun deleteSupplementDefinition(id: Long) = withContext(Dispatchers.IO) {
+        if (id <= 0L) return@withContext
+        storageMutex.withLock {
+            nutraDao.deleteSupplementDefinitionById(id)
+        }
+    }
+
+    suspend fun toggleSupplementTaken(
+        dateIso: String,
+        definition: SupplementDefinition,
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (definition.id <= 0L) return@withContext false
+        storageMutex.withLock {
+            database.withTransaction {
+                val existing = nutraDao.findSupplementLog(dateIso, definition.id)
+                if (existing != null) {
+                    nutraDao.deleteSupplementLog(dateIso, definition.id)
+                    false
+                } else {
+                    nutraDao.insertSupplementLog(
+                        SupplementLogEntity.fromDomain(
+                            SupplementLogEntry(
+                                id = 0L,
+                                dateIso = dateIso,
+                                definitionId = definition.id,
+                                definitionUid = definition.uid,
+                                supplementName = definition.name,
+                                nutrients = definition.nutrients,
+                                timestampMillis = System.currentTimeMillis(),
+                            ),
+                        ),
+                    )
+                    true
+                }
+            }
+        }
+    }
+
+    fun observeBloodLabSessionCount(): Flow<Int> =
+        nutraDao.observeBloodLabSessionCount().distinctUntilChanged()
+
+    fun observeAllBloodLabSessionsWithMeasurements(): Flow<List<BloodLabSessionWithMeasurements>> =
+        combine(
+            nutraDao.observeAllBloodLabSessions(),
+            nutraDao.observeAllBloodLabMeasurements(),
+        ) { sessionEntities, measurementEntities ->
+            val grouped = HashMap<Long, MutableList<BloodLabMeasurement>>()
+            for (entity in measurementEntities) {
+                val domain = entity.toDomain() ?: continue
+                grouped.getOrPut(domain.sessionId) { ArrayList() }.add(domain)
+            }
+            sessionEntities.map { s ->
+                BloodLabSessionWithMeasurements(
+                    session = s.toDomain(),
+                    measurements = grouped[s.id].orEmpty(),
+                )
+            }
+        }.distinctUntilChanged().flowOn(Dispatchers.Default)
+
+    suspend fun saveBloodLabSession(
+        dateIso: String,
+        labName: String?,
+        note: String?,
+        entries: List<BloodLabEntryDraft>,
+        existingSessionId: Long? = null,
+        existingSessionUid: String? = null,
+    ): Long = withContext(Dispatchers.IO) {
+        val validDrafts = entries
+            .filter { it.rawValue.isFinite() && it.rawValue > 0f }
+            .distinctBy { it.biomarkerType }
+        require(validDrafts.isNotEmpty()) {
+            "En az bir geçerli kan tahlili değeri girilmelidir."
+        }
+        storageMutex.withLock {
+            val now = System.currentTimeMillis()
+            val cleanLab = labName?.trim()?.take(80)?.takeIf { it.isNotEmpty() }
+            val cleanNote = note?.trim()?.take(240)?.takeIf { it.isNotEmpty() }
+            val uid = existingSessionUid?.takeIf { it.isNotBlank() } ?: "LAB_${UUID.randomUUID()}"
+
+            database.withTransaction {
+                val sessionId = if (existingSessionId != null && existingSessionId > 0L) {
+                    nutraDao.updateBloodLabSession(
+                        BloodLabSessionEntity(
+                            id = existingSessionId,
+                            uid = uid,
+                            dateIso = dateIso,
+                            labName = cleanLab,
+                            note = cleanNote,
+                            createdAtMillis = now,
+                        ),
+                    )
+                    nutraDao.deleteBloodLabMeasurementsBySessionId(existingSessionId)
+                    existingSessionId
+                } else {
+                    nutraDao.insertBloodLabSession(
+                        BloodLabSessionEntity(
+                            id = 0L,
+                            uid = uid,
+                            dateIso = dateIso,
+                            labName = cleanLab,
+                            note = cleanNote,
+                            createdAtMillis = now,
+                        ),
+                    )
+                }
+
+                val measurementEntities = validDrafts.mapIndexed { idx, draft ->
+                    val type = draft.biomarkerType
+                    val safeUnit = if (draft.unit in type.supportedUnits) draft.unit else type.canonicalUnit
+                    val canonicalVal = bloodLabReferencePolicy
+                        .toCanonical(type, draft.rawValue, safeUnit)
+                        .coerceIn(type.minPlausibleCanonical, type.maxPlausibleCanonical)
+                    val customMinCanon = draft.customRefMinInUnit
+                        ?.takeIf { it.isFinite() && it >= 0f }
+                        ?.let { bloodLabReferencePolicy.toCanonical(type, it, safeUnit) }
+                    val customMaxCanon = draft.customRefMaxInUnit
+                        ?.takeIf { it.isFinite() && it > 0f }
+                        ?.let { bloodLabReferencePolicy.toCanonical(type, it, safeUnit) }
+                    val validCustomPair = customMinCanon != null && customMaxCanon != null && customMaxCanon > customMinCanon
+
+                    BloodLabMeasurementEntity.fromDomain(
+                        BloodLabMeasurement(
+                            id = 0L,
+                            sessionId = sessionId,
+                            dateIso = dateIso,
+                            biomarkerType = type,
+                            canonicalValue = canonicalVal,
+                            displayUnit = safeUnit,
+                            customRefMinCanonical = if (validCustomPair) customMinCanon else null,
+                            customRefMaxCanonical = if (validCustomPair) customMaxCanon else null,
+                            timestampMillis = now + idx,
+                        ),
+                    )
+                }
+                nutraDao.insertBloodLabMeasurements(measurementEntities)
+                sessionId
+            }
+        }
+    }
+
+    suspend fun deleteBloodLabSession(sessionId: Long) = withContext(Dispatchers.IO) {
+        if (sessionId <= 0L) return@withContext
+        storageMutex.withLock {
+            database.withTransaction {
+                nutraDao.deleteBloodLabMeasurementsBySessionId(sessionId)
+                nutraDao.deleteBloodLabSessionById(sessionId)
+            }
+        }
+    }
+
+    suspend fun exportBackupToStream(
+        outputStream: OutputStream,
+        includeBloodLabs: Boolean = true,
+    ): AppResult<Unit> =
+        backupManager.exportBackupToStream(outputStream, includeBloodLabs = includeBloodLabs)
 
     suspend fun inspectBackupStream(inputStream: InputStream): AppResult<BackupValidationReport> =
         backupManager.inspectBackupStream(inputStream)

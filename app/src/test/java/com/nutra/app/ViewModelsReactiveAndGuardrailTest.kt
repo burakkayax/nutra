@@ -246,11 +246,13 @@ class ViewModelsReactiveAndGuardrailTest {
                 variationSeed: Int,
                 maxResults: Int,
                 precomputedEatingProfile: UserEatingProfile?,
+                recentSupplementLogs: List<com.nutra.app.domain.model.SupplementLogEntry>,
             ): IntelligenceReport {
                 invokeCounter.incrementAndGet()
                 return super.generateRecommendations(
                     profile, dailySummary, mealType, catalogFoods, historicalLogs,
                     feedbackRecords, today, variationSeed, maxResults, precomputedEatingProfile,
+                    recentSupplementLogs,
                 )
             }
         }

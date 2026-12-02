@@ -148,6 +148,95 @@ object AppModule {
         }
     }
 
+    val MIGRATION_7_8 = object : Migration(7, 8) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `food_items` ADD COLUMN `magnesiumMgPer100g` REAL")
+            db.execSQL("ALTER TABLE `food_items` ADD COLUMN `zincMgPer100g` REAL")
+            db.execSQL("ALTER TABLE `food_items` ADD COLUMN `vitaminB12McgPer100g` REAL")
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `supplement_definitions` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `uid` TEXT NOT NULL,
+                    `name` TEXT NOT NULL,
+                    `nutrientsJson` TEXT NOT NULL,
+                    `isActive` INTEGER NOT NULL,
+                    `sortOrder` INTEGER NOT NULL,
+                    `createdAtMillis` INTEGER NOT NULL
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                "CREATE UNIQUE INDEX IF NOT EXISTS `index_supplement_definitions_uid` ON `supplement_definitions` (`uid`)",
+            )
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `supplement_logs` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `dateIso` TEXT NOT NULL,
+                    `definitionId` INTEGER NOT NULL,
+                    `definitionUid` TEXT NOT NULL,
+                    `supplementName` TEXT NOT NULL,
+                    `nutrientsJson` TEXT NOT NULL,
+                    `timestampMillis` INTEGER NOT NULL
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                "CREATE UNIQUE INDEX IF NOT EXISTS `index_supplement_logs_dateIso_definitionId` ON `supplement_logs` (`dateIso`, `definitionId`)",
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_supplement_logs_dateIso_timestampMillis` ON `supplement_logs` (`dateIso`, `timestampMillis`)",
+            )
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `blood_lab_sessions` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `uid` TEXT NOT NULL,
+                    `dateIso` TEXT NOT NULL,
+                    `labName` TEXT,
+                    `note` TEXT,
+                    `createdAtMillis` INTEGER NOT NULL
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                "CREATE UNIQUE INDEX IF NOT EXISTS `index_blood_lab_sessions_uid` ON `blood_lab_sessions` (`uid`)",
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_blood_lab_sessions_dateIso_createdAtMillis` ON `blood_lab_sessions` (`dateIso`, `createdAtMillis`)",
+            )
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `blood_lab_measurements` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `sessionId` INTEGER NOT NULL,
+                    `dateIso` TEXT NOT NULL,
+                    `biomarkerType` TEXT NOT NULL,
+                    `canonicalValue` REAL NOT NULL,
+                    `displayUnit` TEXT NOT NULL,
+                    `customRefMinCanonical` REAL,
+                    `customRefMaxCanonical` REAL,
+                    `timestampMillis` INTEGER NOT NULL
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                "CREATE UNIQUE INDEX IF NOT EXISTS `index_blood_lab_measurements_sessionId_biomarkerType` ON `blood_lab_measurements` (`sessionId`, `biomarkerType`)",
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_blood_lab_measurements_biomarkerType_dateIso` ON `blood_lab_measurements` (`biomarkerType`, `dateIso`)",
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_blood_lab_measurements_sessionId` ON `blood_lab_measurements` (`sessionId`)",
+            )
+        }
+    }
+
     @Provides
     @Singleton
     fun provideNutraDatabase(
@@ -157,7 +246,7 @@ object AppModule {
         NutraDatabase::class.java,
         "nutra_database.db",
     )
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
         .addCallback(
             object : RoomDatabase.Callback() {
                 override fun onCreate(db: SupportSQLiteDatabase) {

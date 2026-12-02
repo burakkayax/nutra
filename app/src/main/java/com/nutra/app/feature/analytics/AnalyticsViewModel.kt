@@ -6,14 +6,27 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nutra.app.core.datastore.UserPreferencesDataStore
 import com.nutra.app.core.common.NutraFormatters
+import com.nutra.app.domain.bloodlab.BloodLabAnalysisResult
+import com.nutra.app.domain.bloodlab.BloodLabAnalyticsEngine
+import com.nutra.app.domain.bloodlab.BloodLabReferencePolicy
 import com.nutra.app.domain.metabolism.AdaptiveMetabolismEngine
 import com.nutra.app.domain.metabolism.CalorieTargetProposal
 import com.nutra.app.domain.metabolism.MetabolismAnalysisResult
+import com.nutra.app.domain.micronutrient.MicronutrientAnalyticsEngine
+import com.nutra.app.domain.micronutrient.MicronutrientRangeAnalysis
+import com.nutra.app.domain.micronutrient.MicronutrientReferencePolicy
+import com.nutra.app.domain.model.BiomarkerType
+import com.nutra.app.domain.model.BloodLabEntryDraft
+import com.nutra.app.domain.model.BloodLabRangeOption
+import com.nutra.app.domain.model.BloodLabSessionWithMeasurements
 import com.nutra.app.domain.model.DailyAnalyticsPoint
 import com.nutra.app.domain.model.DietaryProfile
 import com.nutra.app.domain.model.GoalType
 import com.nutra.app.domain.model.MacroGoals
 import com.nutra.app.domain.model.MetabolismSnapshotRecord
+import com.nutra.app.domain.model.MicronutrientType
+import com.nutra.app.domain.model.SupplementDefinition
+import com.nutra.app.domain.model.SupplementNutrientAmount
 import com.nutra.app.domain.model.UserProfile
 import com.nutra.app.domain.model.WeightEntry
 import com.nutra.app.domain.model.WeightTrendPoint
@@ -55,6 +68,9 @@ enum class AnalyticsFeedbackScope {
     ANALYTICS_ROOT,
     METABOLISM_DETAIL,
     WEIGHT_HISTORY,
+    MICRONUTRIENT_DETAIL,
+    SUPPLEMENT_MANAGER,
+    BLOOD_LAB_DETAIL,
 }
 
 @Immutable
@@ -183,6 +199,8 @@ class AnalyticsViewModel @Inject constructor(
     private val preferencesDataStore: UserPreferencesDataStore,
     private val weightTrendCalculator: WeightTrendCalculator,
     private val adaptiveMetabolismEngine: AdaptiveMetabolismEngine,
+    private val micronutrientAnalyticsEngine: MicronutrientAnalyticsEngine = MicronutrientAnalyticsEngine(MicronutrientReferencePolicy()),
+    private val bloodLabAnalyticsEngine: BloodLabAnalyticsEngine = BloodLabAnalyticsEngine(BloodLabReferencePolicy()),
 ) : ViewModel() {
 
     private companion object {
@@ -205,19 +223,32 @@ class AnalyticsViewModel @Inject constructor(
     val scrubbedWeightIndex: StateFlow<Int?> = scrubbedWeightIndexFlow.asStateFlow()
 
     private val showWeightDialogFlow = MutableStateFlow(false)
+    private val bloodLabRangeFlow = MutableStateFlow(BloodLabRangeOption.YEAR_1)
+    private val selectedBiomarkerFlow = MutableStateFlow(BiomarkerType.FERRITIN)
     private val feedbackSeq = AtomicLong(0L)
     private val analyticsFeedbackFlow = MutableStateFlow<Pair<String?, Long>>(null to 0L)
     private val metabolismFeedbackFlow = MutableStateFlow<Pair<String?, Long>>(null to 0L)
     private val weightHistoryFeedbackFlow = MutableStateFlow<Pair<String?, Long>>(null to 0L)
+    private val micronutrientFeedbackFlow = MutableStateFlow<Pair<String?, Long>>(null to 0L)
+    private val supplementFeedbackFlow = MutableStateFlow<Pair<String?, Long>>(null to 0L)
+    private val bloodLabFeedbackFlow = MutableStateFlow<Pair<String?, Long>>(null to 0L)
     private val isUpdatingProposal = AtomicBoolean(false)
 
     val metabolismFeedback: StateFlow<Pair<String?, Long>> = metabolismFeedbackFlow.asStateFlow()
     val weightHistoryFeedback: StateFlow<Pair<String?, Long>> = weightHistoryFeedbackFlow.asStateFlow()
+    val micronutrientFeedback: StateFlow<Pair<String?, Long>> = micronutrientFeedbackFlow.asStateFlow()
+    val supplementFeedback: StateFlow<Pair<String?, Long>> = supplementFeedbackFlow.asStateFlow()
+    val bloodLabFeedback: StateFlow<Pair<String?, Long>> = bloodLabFeedbackFlow.asStateFlow()
+    val bloodLabRange: StateFlow<BloodLabRangeOption> = bloodLabRangeFlow.asStateFlow()
+    val selectedBiomarker: StateFlow<BiomarkerType> = selectedBiomarkerFlow.asStateFlow()
 
     private fun feedbackFlowFor(scope: AnalyticsFeedbackScope): MutableStateFlow<Pair<String?, Long>> = when (scope) {
         AnalyticsFeedbackScope.ANALYTICS_ROOT -> analyticsFeedbackFlow
         AnalyticsFeedbackScope.METABOLISM_DETAIL -> metabolismFeedbackFlow
         AnalyticsFeedbackScope.WEIGHT_HISTORY -> weightHistoryFeedbackFlow
+        AnalyticsFeedbackScope.MICRONUTRIENT_DETAIL -> micronutrientFeedbackFlow
+        AnalyticsFeedbackScope.SUPPLEMENT_MANAGER -> supplementFeedbackFlow
+        AnalyticsFeedbackScope.BLOOD_LAB_DETAIL -> bloodLabFeedbackFlow
     }
 
     private fun emitFeedback(scope: AnalyticsFeedbackScope, message: String) {
@@ -338,6 +369,89 @@ class AnalyticsViewModel @Inject constructor(
             )
         }
         .distinctUntilChanged()
+
+    val hideBloodLabCard: StateFlow<Boolean> = preferencesDataStore.userProfileFlow
+        .map { it.hideBloodLabCardOnAnalytics }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(30_000),
+            initialValue = false,
+        )
+
+    val allSupplementDefinitions: StateFlow<ImmutableList<SupplementDefinition>> =
+        nutritionRepository.observeAllSupplementDefinitions()
+            .map { it.toImmutableList() }
+            .distinctUntilChanged()
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(30_000),
+                initialValue = persistentListOf(),
+            )
+
+    private val microProfileInputFlow = preferencesDataStore.userProfileFlow
+        .map { p ->
+            UserProfile(
+                sex = p.sex,
+                age = p.age,
+                goals = p.goals.copy(waterMl = 2500),
+                dietaryProfile = DietaryProfile(specialHealthGuardrail = p.dietaryProfile.specialHealthGuardrail),
+                micronutrientGoalOverrides = p.micronutrientGoalOverrides,
+            )
+        }
+        .distinctUntilChanged()
+
+    val bloodLabAnalysis: StateFlow<BloodLabAnalysisResult> = combine(
+        nutritionRepository.observeAllBloodLabSessionsWithMeasurements(),
+        microProfileInputFlow,
+        bloodLabRangeFlow,
+        todayFlow,
+    ) { sessions, profile, rangeOpt, today ->
+        bloodLabAnalyticsEngine.analyze(
+            sessions = sessions,
+            profile = profile,
+            rangeOption = rangeOpt,
+            today = today,
+        )
+    }.distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(30_000),
+            initialValue = bloodLabAnalyticsEngine.analyze(emptyList(), UserProfile()),
+        )
+
+    private val rangeMicronutrientDataFlow = combine(rangeFlow, todayFlow) { option, end ->
+        option to end
+    }.flatMapLatest { (option, end) ->
+        val start = end.minusDays((option.days - 1).toLong())
+        combine(
+            nutritionRepository.observeMealMicroRowsInRange(start, end),
+            nutritionRepository.observeSupplementLogsInRange(start, end),
+        ) { mealRows, suppLogs ->
+            Triple(option, mealRows, suppLogs)
+        }
+    }
+
+    val micronutrientAnalysis: StateFlow<MicronutrientRangeAnalysis?> = combine(
+        rangeMicronutrientDataFlow,
+        microProfileInputFlow,
+        bloodLabAnalysis.map { it.softFocusHints }.distinctUntilChanged(),
+    ) { (option, mealRows, suppLogs), profile, focusHints ->
+        micronutrientAnalyticsEngine.analyze(
+            mealRows = mealRows,
+            supplementLogs = suppLogs,
+            profile = profile,
+            rangeDays = option.days,
+            focusHintsByNutrient = focusHints,
+        )
+    }.distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(30_000),
+            initialValue = null,
+        )
 
     // Pair rangeSummary and weightRangeSummary atomically so rapid 7 -> 30 -> 14 switches never mix periods.
     val uiState: StateFlow<AnalyticsUiState> = combine(
@@ -517,6 +631,111 @@ class AnalyticsViewModel @Inject constructor(
             } finally {
                 isUpdatingProposal.set(false)
             }
+        }
+    }
+
+    fun updateMicronutrientGoalOverride(type: MicronutrientType, customTarget: Float?) {
+        viewModelScope.launch {
+            preferencesDataStore.updateMicronutrientGoalOverride(type, customTarget)
+            val msg = if (customTarget == null) {
+                "${type.title} hedefi varsayılana sıfırlandı"
+            } else {
+                "${type.title} hedefi ${NutraFormatters.formatNutrientAmount(customTarget, type.unit)} olarak güncellendi"
+            }
+            emitFeedback(AnalyticsFeedbackScope.MICRONUTRIENT_DETAIL, msg)
+        }
+    }
+
+    fun saveSupplementDefinition(
+        name: String,
+        nutrients: List<SupplementNutrientAmount>,
+        existing: SupplementDefinition?,
+    ) {
+        viewModelScope.launch {
+            runCatching {
+                nutritionRepository.saveSupplementDefinition(
+                    name = name,
+                    nutrients = nutrients,
+                    existingId = existing?.id,
+                    existingUid = existing?.uid,
+                    isActive = existing?.isActive ?: true,
+                )
+            }.onSuccess {
+                val action = if (existing == null) "eklendi" else "güncellendi"
+                emitFeedback(AnalyticsFeedbackScope.SUPPLEMENT_MANAGER, "$name takviyesi $action")
+            }
+        }
+    }
+
+    fun toggleSupplementDefinitionActive(definition: SupplementDefinition, active: Boolean) {
+        viewModelScope.launch {
+            nutritionRepository.setSupplementDefinitionActive(definition.id, active)
+            val status = if (active) "aktifleştirildi" else "duraklatıldı"
+            emitFeedback(AnalyticsFeedbackScope.SUPPLEMENT_MANAGER, "${definition.name} $status")
+        }
+    }
+
+    fun deleteSupplementDefinition(definition: SupplementDefinition) {
+        viewModelScope.launch {
+            nutritionRepository.deleteSupplementDefinition(definition.id)
+            emitFeedback(AnalyticsFeedbackScope.SUPPLEMENT_MANAGER, "${definition.name} silindi")
+        }
+    }
+
+    fun selectBloodLabRange(option: BloodLabRangeOption) {
+        bloodLabRangeFlow.value = option
+    }
+
+    fun selectBiomarker(type: BiomarkerType) {
+        selectedBiomarkerFlow.value = type
+    }
+
+    fun saveBloodLabSession(
+        dateIso: String,
+        labName: String?,
+        note: String?,
+        entries: List<BloodLabEntryDraft>,
+        existing: BloodLabSessionWithMeasurements?,
+    ) {
+        viewModelScope.launch {
+            runCatching {
+                nutritionRepository.saveBloodLabSession(
+                    dateIso = dateIso,
+                    labName = labName,
+                    note = note,
+                    entries = entries,
+                    existingSessionId = existing?.session?.id,
+                    existingSessionUid = existing?.session?.uid,
+                )
+                preferencesDataStore.updateHideBloodLabCardOnAnalytics(false)
+            }.onSuccess {
+                entries.firstOrNull()?.biomarkerType?.let { selectedBiomarkerFlow.value = it }
+                val verb = if (existing == null) "kaydedildi" else "güncellendi"
+                emitFeedback(
+                    AnalyticsFeedbackScope.BLOOD_LAB_DETAIL,
+                    "${NutraFormatters.formatFullDate(dateIso)} kan tahlili $verb (${entries.size} değer)",
+                )
+            }
+        }
+    }
+
+    fun deleteBloodLabSession(bundle: BloodLabSessionWithMeasurements) {
+        viewModelScope.launch {
+            nutritionRepository.deleteBloodLabSession(bundle.session.id)
+            emitFeedback(
+                AnalyticsFeedbackScope.BLOOD_LAB_DETAIL,
+                "${NutraFormatters.formatFullDate(bundle.session.dateIso)} kan tahlili silindi",
+            )
+        }
+    }
+
+    fun hideBloodLabCardOnAnalytics() {
+        viewModelScope.launch {
+            preferencesDataStore.updateHideBloodLabCardOnAnalytics(true)
+            emitFeedback(
+                AnalyticsFeedbackScope.ANALYTICS_ROOT,
+                "Kan tahlilleri kartı gizlendi · Profil'den yeniden açabilirsin",
+            )
         }
     }
 }
