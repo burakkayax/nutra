@@ -34,6 +34,7 @@ enum class CulinarySubRole {
     MEZE_DIP,
     CHEESE,
     YOGURT_MILK,
+    MILK_DRINK,
     SAVORY_DAIRY,
     BREAD,
     OAT_CEREAL,
@@ -64,6 +65,7 @@ data class ClassifiedFood(
     val portionConstraint: PortionConstraint,
     val effectiveSodiumMgPer100g: Float?,
     val subRole: CulinarySubRole = CulinarySubRole.GENERAL,
+    val containsPorkOrAlcohol: Boolean = false,
 )
 
 enum class HabitMaturity {

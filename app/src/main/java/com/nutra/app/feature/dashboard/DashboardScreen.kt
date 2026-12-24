@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -76,6 +77,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.collections.immutable.ImmutableSet
+import kotlinx.collections.immutable.persistentSetOf
 import com.nutra.app.core.designsystem.NutraCard
 import com.nutra.app.core.designsystem.NutraContentMaxWidth
 import com.nutra.app.core.common.NutraFormatters
@@ -90,6 +93,7 @@ import com.nutra.app.core.designsystem.NutraStickyScreenHeader
 import com.nutra.app.core.designsystem.NutraTheme
 import com.nutra.app.core.designsystem.rememberHeaderCollapseFraction
 import com.nutra.app.core.designsystem.rememberSkeletonPulseAlpha
+import com.nutra.app.domain.intelligence.MealRecommendation
 import com.nutra.app.domain.model.MealType
 import com.nutra.app.feature.intelligence.DashboardIntelligenceCard
 import com.nutra.app.feature.intelligence.DashboardIntelligenceCardState
@@ -106,6 +110,8 @@ fun DashboardScreen(
     scrollToTopTrigger: Int = 0,
     intelligenceCardStateFlow: StateFlow<DashboardIntelligenceCardState?>? = null,
     onOpenIntelligenceStudio: (MealType?) -> Unit = {},
+    onRequestIntelligenceMealPage: (MealType) -> Unit = {},
+    onQuickLogIntelligenceRecommendation: ((MealRecommendation) -> Unit)? = null,
     onOpenSupplementManager: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -128,6 +134,8 @@ fun DashboardScreen(
                 scrollToTopTrigger = scrollToTopTrigger,
                 intelligenceCardStateFlow = intelligenceCardStateFlow,
                 onOpenIntelligenceStudio = onOpenIntelligenceStudio,
+                onRequestIntelligenceMealPage = onRequestIntelligenceMealPage,
+                onQuickLogIntelligenceRecommendation = onQuickLogIntelligenceRecommendation,
                 onOpenSupplementManager = onOpenSupplementManager,
             )
         }
@@ -142,6 +150,8 @@ private fun DashboardLoadedContent(
     scrollToTopTrigger: Int,
     intelligenceCardStateFlow: StateFlow<DashboardIntelligenceCardState?>?,
     onOpenIntelligenceStudio: (MealType?) -> Unit,
+    onRequestIntelligenceMealPage: (MealType) -> Unit,
+    onQuickLogIntelligenceRecommendation: ((MealRecommendation) -> Unit)?,
     onOpenSupplementManager: () -> Unit,
 ) {
     val haptic = LocalHapticFeedback.current
@@ -180,6 +190,13 @@ private fun DashboardLoadedContent(
 
     val meals = state.dailySummary.meals
     val expandedMeals = state.expandedMeals
+    val savedTemplates by viewModel.savedMealTemplates.collectAsStateWithLifecycle()
+    val customFoods by viewModel.customFoods.collectAsStateWithLifecycle()
+    var showTemplatesSheet by remember { mutableStateOf(false) }
+    var showQuickCalorieDialog by remember { mutableStateOf(false) }
+    var showCopyYesterdayDialog by remember { mutableStateOf(false) }
+    var showCustomFoodsSheet by remember { mutableStateOf(false) }
+    var saveTemplateForMeal by remember { mutableStateOf<MealType?>(null) }
     val onDeleteLoggedItem = remember(haptic, viewModel) {
         { deleted: com.nutra.app.domain.model.MealLogItem ->
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -188,6 +205,8 @@ private fun DashboardLoadedContent(
     }
     val onPreviousWeek = remember(viewModel) { { viewModel.shiftWeek(-1) } }
     val onNextWeek = remember(viewModel) { { viewModel.shiftWeek(1) } }
+    val onPreviousDay = remember(viewModel) { { viewModel.selectPreviousDay() } }
+    val onNextDay = remember(viewModel) { { viewModel.selectNextDay() } }
 
     Box(
         modifier = Modifier
@@ -236,13 +255,26 @@ private fun DashboardLoadedContent(
                         currentWaterMl = state.dailySummary.waterMl,
                         targetWaterMl = state.dailySummary.goals.waterMl,
                         onAddWater = viewModel::addWater,
+                        lastWaterDeltaMl = state.lastWaterDeltaMl,
+                        onUndoLastWater = viewModel::undoLastWaterChange,
                     )
                 }
             }
 
             item(key = "meals_header", contentType = "meals_header") {
-                Box(modifier = Modifier.padding(bottom = NutraTheme.spacing.md)) {
+                Column(
+                    modifier = Modifier.padding(bottom = NutraTheme.spacing.md),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     NutraSectionHeader(title = "Öğünler")
+                    DashboardQuickActionsStrip(
+                        templateCount = savedTemplates.size,
+                        customFoodCount = customFoods.size,
+                        onOpenTemplates = { showTemplatesSheet = true },
+                        onOpenQuickCalories = { showQuickCalorieDialog = true },
+                        onOpenCopyYesterday = { showCopyYesterdayDialog = true },
+                        onOpenCustomFoods = { showCustomFoodsSheet = true },
+                    )
                 }
             }
 
@@ -251,6 +283,8 @@ private fun DashboardLoadedContent(
                     DashboardIntelligenceCardSlot(
                         cardStateFlow = intelligenceCardStateFlow,
                         onOpenIntelligenceStudio = onOpenIntelligenceStudio,
+                        onRequestIntelligenceMealPage = onRequestIntelligenceMealPage,
+                        onQuickLogRecommendation = onQuickLogIntelligenceRecommendation,
                     )
                 }
             }
@@ -279,6 +313,9 @@ private fun DashboardLoadedContent(
                         mealType = mealType,
                         itemCount = mealSummary.items.size,
                         totalCalories = mealSummary.totalCalories,
+                        totalProtein = mealSummary.totalProtein,
+                        totalCarbs = mealSummary.totalCarbs,
+                        totalFat = mealSummary.totalFat,
                         isExpanded = isExpanded,
                         addBottomGap = !isExpanded && !isLastMeal,
                         onToggleExpand = onToggleExpand,
@@ -294,14 +331,24 @@ private fun DashboardLoadedContent(
                         contentType = { _, _ -> "meal_item" },
                     ) { idx, item ->
                         val isFirst = idx == 0
-                        val isLast = idx == mealSummary.items.lastIndex
                         MealLogLazyRowContainer(
                             item = item,
                             isFirst = isFirst,
-                            isLast = isLast,
-                            addBottomCardGap = isLast && !isLastMeal,
+                            isLast = false,
+                            addBottomCardGap = false,
                             onEdit = viewModel::openEditLoggedItem,
                             onDelete = onDeleteLoggedItem,
+                            modifier = Modifier.animateItem(),
+                        )
+                    }
+                    item(
+                        key = "meal_footer_${mealType.name}",
+                        contentType = "meal_footer",
+                    ) {
+                        MealCardSaveTemplateFooter(
+                            mealType = mealType,
+                            addBottomCardGap = !isLastMeal,
+                            onSaveTemplateClick = { saveTemplateForMeal = mealType },
                             modifier = Modifier.animateItem(),
                         )
                     }
@@ -316,6 +363,7 @@ private fun DashboardLoadedContent(
                             items = supplements,
                             onToggleSupplement = viewModel::toggleSupplement,
                             onManageSupplements = onOpenSupplementManager,
+                            onSetSupplementDose = viewModel::setSupplementDose,
                         )
                     }
                 }
@@ -326,6 +374,7 @@ private fun DashboardLoadedContent(
             today = state.today,
             selectedDate = state.selectedDate,
             weekStart = state.weekStart,
+            loggedDatesInWeek = state.loggedDatesInWeek,
             isWeekCalendarVisible = state.isWeekCalendarVisible,
             collapseFractionState = headerCollapseFraction,
             horizontalPadding = PaddingValues(
@@ -335,6 +384,8 @@ private fun DashboardLoadedContent(
             onToggleWeekCalendar = viewModel::toggleWeekCalendar,
             onJumpToToday = viewModel::jumpToToday,
             onSelectDate = viewModel::selectDate,
+            onPreviousDay = onPreviousDay,
+            onNextDay = onNextDay,
             onPreviousWeek = onPreviousWeek,
             onNextWeek = onNextWeek,
             onHeaderHeightMeasured = { h ->
@@ -385,13 +436,66 @@ private fun DashboardLoadedContent(
     if (editingItem != null) {
         EditLoggedFoodPortionDialog(
             item = editingItem,
+            linkedFood = viewModel.findFoodById(editingItem.foodId),
             onDismiss = viewModel::closeEditLoggedItem,
             onUpdateMultiplier = { newMult ->
                 viewModel.updateLoggedItemMultiplier(editingItem, newMult)
             },
+            onUpdateUnitAndMeal = { unitLabel, unitGrams, multiplier, newMealType ->
+                viewModel.updateLoggedItemUnitAndMeal(
+                    item = editingItem,
+                    newUnitLabel = unitLabel,
+                    newUnitGrams = unitGrams,
+                    newMultiplier = multiplier,
+                    newMealType = newMealType,
+                )
+            },
             onDelete = {
                 viewModel.deleteLoggedItem(editingItem)
             },
+        )
+    }
+
+    if (showTemplatesSheet) {
+        SavedMealTemplatesSheet(
+            templates = savedTemplates,
+            onDismiss = { showTemplatesSheet = false },
+            onPreviewBalanced = viewModel::previewBalancedTemplate,
+            onLogTemplate = viewModel::logSavedMealTemplate,
+            onDeleteTemplate = viewModel::deleteSavedMealTemplate,
+        )
+    }
+
+    if (showQuickCalorieDialog) {
+        QuickCalorieDialog(
+            defaultMealType = state.expandedMeals.firstOrNull() ?: MealType.LUNCH,
+            onDismiss = { showQuickCalorieDialog = false },
+            onConfirm = viewModel::logQuickCalories,
+        )
+    }
+
+    if (showCopyYesterdayDialog) {
+        CopyYesterdayDialog(
+            onDismiss = { showCopyYesterdayDialog = false },
+            onCopyAll = viewModel::copyYesterdayMeals,
+            onCopyMeal = viewModel::copyYesterdayMeal,
+        )
+    }
+
+    if (showCustomFoodsSheet) {
+        CustomFoodsManagerSheet(
+            customFoods = customFoods,
+            onDismiss = { showCustomFoodsSheet = false },
+            onUpdateCustomFood = viewModel::updateCustomFood,
+            onDeleteCustomFood = viewModel::deleteCustomFood,
+        )
+    }
+
+    saveTemplateForMeal?.let { mealType ->
+        SaveMealTemplateDialog(
+            mealType = mealType,
+            onDismiss = { saveTemplateForMeal = null },
+            onConfirm = { name -> viewModel.saveMealAsTemplate(mealType, name) },
         )
     }
 
@@ -425,6 +529,8 @@ private fun DashboardLoadedContent(
 private fun DashboardIntelligenceCardSlot(
     cardStateFlow: StateFlow<DashboardIntelligenceCardState?>,
     onOpenIntelligenceStudio: (MealType?) -> Unit,
+    onRequestIntelligenceMealPage: (MealType) -> Unit,
+    onQuickLogRecommendation: ((MealRecommendation) -> Unit)?,
 ) {
     val cardState by cardStateFlow.collectAsStateWithLifecycle()
     val resolved = cardState ?: return
@@ -433,6 +539,8 @@ private fun DashboardIntelligenceCardSlot(
         DashboardIntelligenceCard(
             cardState = resolved,
             onOpenStudio = onOpenIntelligenceStudio,
+            onRequestMealPage = onRequestIntelligenceMealPage,
+            onQuickLogRecommendation = onQuickLogRecommendation,
         )
     }
 }
@@ -496,12 +604,15 @@ private fun DashboardHeader(
     today: LocalDate,
     selectedDate: LocalDate,
     weekStart: LocalDate,
+    loggedDatesInWeek: ImmutableSet<String> = persistentSetOf(),
     isWeekCalendarVisible: Boolean,
     collapseFractionState: State<Float>,
     horizontalPadding: PaddingValues,
     onToggleWeekCalendar: () -> Unit,
     onJumpToToday: () -> Unit,
     onSelectDate: (LocalDate) -> Unit,
+    onPreviousDay: () -> Unit = {},
+    onNextDay: () -> Unit = {},
     onPreviousWeek: () -> Unit,
     onNextWeek: () -> Unit,
     onHeaderHeightMeasured: (Dp) -> Unit,
@@ -585,6 +696,27 @@ private fun DashboardHeader(
                     )
                 }
             }
+            if (!isWeekCalendarVisible) {
+                NutraIconButton(
+                    icon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                    contentDescription = "Önceki gün",
+                    onClick = onPreviousDay,
+                    size = 40.dp,
+                    iconSize = 18.dp,
+                    containerColor = colors.surfaceMuted,
+                    contentColor = colors.textSecondary,
+                )
+                NutraIconButton(
+                    icon = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = "Sonraki gün",
+                    onClick = onNextDay,
+                    enabled = selectedDate.isBefore(today),
+                    size = 40.dp,
+                    iconSize = 18.dp,
+                    containerColor = colors.surfaceMuted,
+                    contentColor = colors.textSecondary,
+                )
+            }
             NutraIconButton(
                 icon = NutraIcons.CalendarMonth,
                 contentDescription = if (isWeekCalendarVisible) {
@@ -616,6 +748,7 @@ private fun DashboardHeader(
                         today = today,
                         weekStart = weekStart,
                         selectedDate = selectedDate,
+                        loggedDatesInWeek = loggedDatesInWeek,
                         onSelectDate = onSelectDate,
                         onPreviousWeek = onPreviousWeek,
                         onNextWeek = onNextWeek,
@@ -632,6 +765,7 @@ private fun WeekDateStrip(
     today: LocalDate,
     weekStart: LocalDate,
     selectedDate: LocalDate,
+    loggedDatesInWeek: ImmutableSet<String> = persistentSetOf(),
     onSelectDate: (LocalDate) -> Unit,
     onPreviousWeek: () -> Unit,
     onNextWeek: () -> Unit,
@@ -760,6 +894,7 @@ private fun WeekDateStrip(
                         isSelected = day == selectedDate,
                         isDayToday = day == today,
                         isFuture = day.isAfter(today),
+                        hasLoggedMeal = loggedDatesInWeek.contains(day.toString()),
                         onSelectDate = onSelectDate,
                         modifier = Modifier.weight(1f),
                     )
@@ -775,6 +910,7 @@ private fun WeekDayCell(
     isSelected: Boolean,
     isDayToday: Boolean,
     isFuture: Boolean,
+    hasLoggedMeal: Boolean = false,
     onSelectDate: (LocalDate) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -845,5 +981,17 @@ private fun WeekDayCell(
                 maxLines = 1,
             )
         }
+        Box(
+            modifier = Modifier
+                .size(4.dp)
+                .clip(CircleShape)
+                .background(
+                    when {
+                        !hasLoggedMeal -> Color.Transparent
+                        isSelected -> colors.ink
+                        else -> colors.accent
+                    },
+                ),
+        )
     }
 }

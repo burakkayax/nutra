@@ -2,10 +2,12 @@ package com.nutra.app.domain.intelligence
 
 import com.nutra.app.core.common.NutraFormatters
 import com.nutra.app.domain.model.DailyNutritionSummary
+import com.nutra.app.domain.model.DietStyle
 import com.nutra.app.domain.model.GoalType
 import com.nutra.app.domain.model.MealSummary
 import com.nutra.app.domain.model.MealType
 import com.nutra.app.domain.model.UserProfile
+import java.time.LocalTime
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -20,6 +22,7 @@ internal object MealBudgetPlanner {
     fun inferDefaultMealType(
         dailySummary: DailyNutritionSummary,
         profile: UserProfile,
+        nowTime: LocalTime? = null,
     ): MealType {
         val isWeightGainGoal = profile.goalType == GoalType.GAIN_MUSCLE ||
             profile.targetWeightKg > profile.currentWeightKg
@@ -31,7 +34,16 @@ internal object MealBudgetPlanner {
 
         val loggedMeals = dailySummary.meals.filter { it.items.isNotEmpty() }
         if (loggedMeals.isEmpty()) {
-            return MealType.BREAKFAST
+            return if (nowTime != null) {
+                when (nowTime.hour) {
+                    in 0..10 -> MealType.BREAKFAST
+                    in 11..15 -> MealType.LUNCH
+                    in 16..20 -> MealType.DINNER
+                    else -> MealType.SNACK
+                }
+            } else {
+                MealType.BREAKFAST
+            }
         }
         val loggedTypes = loggedMeals.map { it.mealType }.toSet()
         if (loggedTypes.size >= MealType.entries.size) {
@@ -52,6 +64,7 @@ internal object MealBudgetPlanner {
         dailySummary: DailyNutritionSummary,
         mealType: MealType,
         eatingProfile: UserEatingProfile,
+        dietStyle: DietStyle = DietStyle.STANDARD,
     ): MealBudget {
         val goalCal = dailySummary.goals.calories.coerceAtLeast(1000)
         val goalP = dailySummary.goals.proteinGrams.coerceAtLeast(30).toFloat()
@@ -67,11 +80,17 @@ internal object MealBudgetPlanner {
         val remF = (goalF - consumedF).coerceAtLeast(0f)
 
         if (remCal < 140) {
-            val lightCal = if (mealType == MealType.SNACK) 160 else 280
-            val maxLightP = if (mealType == MealType.SNACK) 22f else 32f
-            val lightP = max(14f, min(remP, maxLightP))
-            val lightC = ((lightCal * 0.35f) / 4f).coerceAtLeast(10f)
-            val lightF = ((lightCal * 0.25f) / 9f).coerceAtLeast(4f)
+            val lightCal = when {
+                mealType == MealType.SNACK -> 150
+                remCal <= 0 -> 220
+                else -> min(220, max(160, remCal + 40))
+            }
+            val maxLightP = min(if (mealType == MealType.SNACK) 22f else 30f, (lightCal * 0.50f) / 4f)
+            val lightP = max(min(14f, maxLightP), min(remP, maxLightP))
+            val carbShare = if (dietStyle == DietStyle.LOW_CARB) 0.18f else 0.35f
+            val fatShare = if (dietStyle == DietStyle.LOW_CARB) 0.40f else 0.25f
+            val lightC = ((lightCal * carbShare) / 4f).coerceAtLeast(8f)
+            val lightF = ((lightCal * fatShare) / 9f).coerceAtLeast(4f)
             return MealBudget(
                 mealType = mealType,
                 targetCalories = lightCal,
@@ -150,12 +169,21 @@ internal object MealBudgetPlanner {
         val upperP = max(minP, min(maxFeasibleP, max(remP, if (mealType == MealType.SNACK) 25f else 65f)))
         val targetP = (remP * calRatio).coerceIn(minP, upperP)
 
-        val maxFeasibleC = ((allocatedCal * 0.75f) / 4f).coerceAtLeast(12f)
-        val minC = min(10f, maxFeasibleC)
-        val upperC = max(minC, min(maxFeasibleC, max(remC, 120f)))
-        val targetC = (remC * calRatio).coerceIn(minC, upperC)
+        val isLowCarb = dietStyle == DietStyle.LOW_CARB
+        val maxFeasibleC = if (isLowCarb) {
+            ((allocatedCal * 0.22f) / 4f).coerceAtLeast(10f)
+        } else {
+            ((allocatedCal * 0.75f) / 4f).coerceAtLeast(12f)
+        }
+        val minC = min(if (isLowCarb) 6f else 10f, maxFeasibleC)
+        val upperC = max(minC, min(maxFeasibleC, max(remC, if (isLowCarb) 25f else 120f)))
+        val targetC = if (isLowCarb) {
+            min(remC * calRatio, maxFeasibleC).coerceIn(minC, upperC)
+        } else {
+            (remC * calRatio).coerceIn(minC, upperC)
+        }
 
-        val maxFeasibleF = ((allocatedCal * 0.55f) / 9f).coerceAtLeast(5f)
+        val maxFeasibleF = ((allocatedCal * (if (isLowCarb) 0.65f else 0.55f)) / 9f).coerceAtLeast(5f)
         val minF = min(4f, maxFeasibleF)
         val upperF = max(minF, min(maxFeasibleF, max(remF, 45f)))
         val targetF = (remF * calRatio).coerceIn(minF, upperF)

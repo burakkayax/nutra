@@ -12,6 +12,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
@@ -65,8 +68,10 @@ import com.nutra.app.core.designsystem.NutraIcons
 import com.nutra.app.core.designsystem.NutraNumericInputDialog
 import com.nutra.app.core.designsystem.NutraStepperButton
 import com.nutra.app.core.designsystem.NutraTheme
+import com.nutra.app.domain.model.FoodItem
 import com.nutra.app.domain.model.MealLogItem
 import com.nutra.app.domain.model.MealType
+import com.nutra.app.domain.model.ServingUnit
 import com.nutra.app.domain.model.ServingUnitLabels
 import kotlin.math.roundToInt
 
@@ -86,6 +91,9 @@ internal fun MealCardHeaderRow(
     onToggleExpand: () -> Unit,
     onAddFoodClick: () -> Unit,
     modifier: Modifier = Modifier,
+    totalProtein: Float = 0f,
+    totalCarbs: Float = 0f,
+    totalFat: Float = 0f,
 ) {
     val haptic = LocalHapticFeedback.current
     val hasItems = itemCount > 0
@@ -187,7 +195,7 @@ internal fun MealCardHeaderRow(
 
                     Text(
                         text = if (hasItems) {
-                            "$itemCount besin"
+                            "$itemCount besin · P ${totalProtein.roundToInt()}g · K ${totalCarbs.roundToInt()}g · Y ${totalFat.roundToInt()}g"
                         } else {
                             "Henüz eklenmedi"
                         },
@@ -374,17 +382,97 @@ internal fun MealLogLazyRowContainer(
 }
 
 @Composable
+internal fun MealCardSaveTemplateFooter(
+    mealType: MealType,
+    addBottomCardGap: Boolean,
+    onSaveTemplateClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = NutraTheme.colors
+    val haptic = LocalHapticFeedback.current
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(if (addBottomCardGap) Modifier.padding(bottom = NutraTheme.spacing.md) else Modifier)
+            .clip(MealCardBottomShape)
+            .background(colors.surface)
+            .padding(
+                start = NutraTheme.spacing.card,
+                end = NutraTheme.spacing.card,
+                bottom = NutraTheme.spacing.md,
+            ),
+    ) {
+        NutraDivider()
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 44.dp)
+                .clip(NutraTheme.shapes.xs)
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = "${mealType.title} öğününü şablon olarak kaydet",
+                ) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onSaveTemplateClick()
+                }
+                .padding(horizontal = 4.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Star,
+                contentDescription = null,
+                tint = colors.textSecondary,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = "Şablon kaydet",
+                style = NutraTheme.typography.labelSmall,
+                color = colors.textSecondary,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 internal fun EditLoggedFoodPortionDialog(
     item: MealLogItem,
     onDismiss: () -> Unit,
     onUpdateMultiplier: (Float) -> Unit,
     onDelete: () -> Unit,
+    linkedFood: FoodItem? = null,
+    onUpdateUnitAndMeal: ((unitLabel: String, unitGrams: Float, multiplier: Float, newMealType: MealType) -> Unit)? = null,
 ) {
     val haptic = LocalHapticFeedback.current
     val colors = NutraTheme.colors
-    val unitSuffix = ServingUnitLabels.normalizedBaseUnit(item.baseUnit)
+    val unitSuffix = ServingUnitLabels.normalizedBaseUnit(linkedFood?.baseUnit ?: item.baseUnit)
     val isLiquid = unitSuffix == "ml"
-    val isRawGramMode = ServingUnitLabels.isRawUnitLabel(item.unitLabel)
+    val availableUnits = remember(item.id, linkedFood?.id) {
+        if (linkedFood != null) {
+            linkedFood.allUnits
+        } else {
+            val base1 = ServingUnit(ServingUnitLabels.rawUnitFor(item.baseUnit), 1f)
+            val inferredGrams = if (item.multiplier.isFinite() && item.multiplier > 0.05f && item.totalGrams > 0f) {
+                (item.totalGrams / item.multiplier).coerceAtLeast(1f)
+            } else {
+                100f
+            }
+            val currentUnit = ServingUnit(item.unitLabel, inferredGrams)
+            buildList {
+                add(currentUnit)
+                if (none { ServingUnitLabels.isRawUnitLabel(it.label) }) add(base1)
+            }
+        }
+    }
+    var selectedUnit by remember(item) {
+        mutableStateOf(
+            availableUnits.firstOrNull { it.label.equals(item.unitLabel, ignoreCase = true) }
+                ?: availableUnits.first(),
+        )
+    }
+    var selectedMealType by remember(item) { mutableStateOf(item.mealType) }
+    val isRawGramMode = ServingUnitLabels.isRawUnitLabel(selectedUnit.label)
     var multiplier by remember(item) {
         mutableFloatStateOf(
             if (isRawGramMode) item.totalGrams.coerceIn(1f, 3000f) else item.multiplier.coerceIn(0.25f, 20f),
@@ -392,19 +480,27 @@ internal fun EditLoggedFoodPortionDialog(
     }
     var showManualInputDialog by remember(item) { mutableStateOf(false) }
 
-    val ratio = if (isRawGramMode) {
-        multiplier / item.totalGrams.coerceAtLeast(1f)
+    val previewGramsFloat = if (isRawGramMode) {
+        multiplier.coerceIn(1f, 3000f)
     } else {
-        multiplier / item.multiplier.coerceAtLeast(0.05f)
+        (selectedUnit.grams * multiplier).coerceAtLeast(1f)
     }
-    val previewCalories = (item.calories * ratio).roundToInt()
-    val previewProtein = item.proteinGrams * ratio
-    val previewCarbs = item.carbsGrams * ratio
-    val previewFat = item.fatGrams * ratio
-    val previewGrams = if (isRawGramMode) {
-        multiplier.roundToInt()
+    val previewGrams = previewGramsFloat.roundToInt()
+    val previewCalories: Int
+    val previewProtein: Float
+    val previewCarbs: Float
+    val previewFat: Float
+    if (linkedFood != null) {
+        previewCalories = linkedFood.caloriesForGrams(previewGramsFloat)
+        previewProtein = linkedFood.proteinForGrams(previewGramsFloat)
+        previewCarbs = linkedFood.carbsForGrams(previewGramsFloat)
+        previewFat = linkedFood.fatForGrams(previewGramsFloat)
     } else {
-        (item.totalGrams * ratio).roundToInt()
+        val ratio = previewGramsFloat / item.totalGrams.coerceAtLeast(1f)
+        previewCalories = (item.calories * ratio).roundToInt()
+        previewProtein = item.proteinGrams * ratio
+        previewCarbs = item.carbsGrams * ratio
+        previewFat = item.fatGrams * ratio
     }
     val valueLabel = if (isRawGramMode) {
         "${NutraFormatters.formatInt(multiplier.roundToInt())} $unitSuffix"
@@ -419,12 +515,12 @@ internal fun EditLoggedFoodPortionDialog(
         message = if (isRawGramMode) {
             "${if (isLiquid) "Hacim" else "Gramaj"} · ${NutraFormatters.formatInt(previewGrams)} $unitSuffix"
         } else {
-            "${item.unitLabel} · ${NutraFormatters.formatInt(previewGrams)} $unitSuffix"
+            "${selectedUnit.label} · ${NutraFormatters.formatInt(previewGrams)} $unitSuffix"
         },
         confirmText = null,
         dismissText = null,
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -443,6 +539,49 @@ internal fun EditLoggedFoodPortionDialog(
                     EditPortionMacroChip("P", "${NutraFormatters.formatMacroGrams(previewProtein)}g", colors.protein)
                     EditPortionMacroChip("K", "${NutraFormatters.formatMacroGrams(previewCarbs)}g", colors.carbs)
                     EditPortionMacroChip("Y", "${NutraFormatters.formatMacroGrams(previewFat)}g", colors.fat)
+                }
+            }
+
+            if (availableUnits.size > 1 && onUpdateUnitAndMeal != null) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    availableUnits.forEach { unit ->
+                        val isSelected = unit.label == selectedUnit.label
+                        val label = if (ServingUnitLabels.isRawUnitLabel(unit.label)) {
+                            unitSuffix
+                        } else {
+                            unit.label
+                        }
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 38.dp)
+                                .clip(NutraTheme.shapes.pill)
+                                .background(if (isSelected) colors.accentSoft else colors.surfaceMuted)
+                                .selectable(selected = isSelected, role = Role.RadioButton) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    val prevGrams = previewGramsFloat
+                                    selectedUnit = unit
+                                    multiplier = if (ServingUnitLabels.isRawUnitLabel(unit.label)) {
+                                        prevGrams.roundToInt().coerceIn(1, 3000).toFloat()
+                                    } else {
+                                        val g = unit.grams.coerceAtLeast(1f)
+                                        (((prevGrams / g) * 4f).roundToInt() / 4f).coerceIn(0.25f, 20f)
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = label,
+                                style = NutraTheme.typography.caption,
+                                color = if (isSelected) colors.onAccentSoft else colors.textPrimary,
+                                maxLines = 1,
+                            )
+                        }
+                    }
                 }
             }
 
@@ -568,6 +707,49 @@ internal fun EditLoggedFoodPortionDialog(
                 )
             }
 
+            if (onUpdateUnitAndMeal != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Öğünü taşı",
+                        style = NutraTheme.typography.caption,
+                        color = colors.textSecondary,
+                    )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        MealType.entries.forEach { meal ->
+                            val isSelected = selectedMealType == meal
+                            Box(
+                                modifier = Modifier
+                                    .heightIn(min = 38.dp)
+                                    .clip(NutraTheme.shapes.pill)
+                                    .background(if (isSelected) colors.ink else colors.surfaceMuted)
+                                    .selectable(selected = isSelected, role = Role.RadioButton) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        selectedMealType = meal
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = when (meal) {
+                                        MealType.BREAKFAST -> "Kahvaltı"
+                                        MealType.LUNCH -> "Öğle"
+                                        MealType.DINNER -> "Akşam"
+                                        MealType.SNACK -> "Ara"
+                                    },
+                                    style = NutraTheme.typography.caption,
+                                    color = if (isSelected) colors.onInk else colors.textPrimary,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -582,7 +764,18 @@ internal fun EditLoggedFoodPortionDialog(
                 )
                 NutraButton(
                     text = "Güncelle",
-                    onClick = { onUpdateMultiplier(multiplier) },
+                    onClick = {
+                        if (onUpdateUnitAndMeal != null) {
+                            onUpdateUnitAndMeal(
+                                selectedUnit.label,
+                                selectedUnit.grams,
+                                multiplier,
+                                selectedMealType,
+                            )
+                        } else {
+                            onUpdateMultiplier(multiplier)
+                        }
+                    },
                     style = NutraButtonStyle.Primary,
                     size = NutraButtonSize.Medium,
                     hapticFeedback = HapticFeedbackType.Confirm,

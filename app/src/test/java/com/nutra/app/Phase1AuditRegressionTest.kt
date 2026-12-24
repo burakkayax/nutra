@@ -434,11 +434,11 @@ class Phase1AuditRegressionTest {
         assertEquals(1.5f, builtPortion.multiplier, 0.01f)
         assertEquals(300f, builtPortion.totalGrams, 1f)
 
-        // 10. Catalog TR0210 (Börek) is MAIN_COMPOSITE_DISH, TR0965 (Dondurulmuş Börek) is COOKING_INGREDIENT_ONLY
+        // 10. Catalog TR0210 (Börek) is MAIN_COMPOSITE_DISH, TR0959 (Dondurulmuş Mantı) is COOKING_INGREDIENT_ONLY
         val catalog = TurkishFoodSeedCatalog.initialFoods.mapIndexed { i, f -> f.copy(id = (i + 1).toLong()) }
         val byCode = classifier.classifyCatalog(catalog).associateBy { it.food.catalogCode }
         assertEquals(MealRole.MAIN_COMPOSITE_DISH, byCode.getValue("TR0210").role)
-        assertEquals(EdibilityStatus.COOKING_INGREDIENT_ONLY, byCode.getValue("TR0965").edibility)
+        assertEquals(EdibilityStatus.COOKING_INGREDIENT_ONLY, byCode.getValue("TR0959").edibility)
 
         // 11. Breakfast recommendations must NEVER include HOME_COOKED (like TR0630 Taze Fasulye Yemeği) as a side
         val engine = MealRecommendationEngine(classifier, UserEatingProfileLearner(), PortionOptimizer())

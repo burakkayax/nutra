@@ -1,6 +1,7 @@
 package com.nutra.app.core.database
 
 import android.content.ContentValues
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -9,6 +10,7 @@ import com.nutra.app.domain.model.BiomarkerType
 import com.nutra.app.domain.model.BiomarkerUnit
 import com.nutra.app.domain.model.BloodLabMeasurement
 import com.nutra.app.domain.model.BloodLabSession
+import com.nutra.app.domain.model.FastingState
 import com.nutra.app.domain.model.FoodCategory
 import com.nutra.app.domain.model.FoodDietFlags
 import com.nutra.app.domain.model.FoodFeedbackRecord
@@ -20,6 +22,8 @@ import com.nutra.app.domain.model.GoalType
 import com.nutra.app.domain.model.MealLogItem
 import com.nutra.app.domain.model.MealType
 import com.nutra.app.domain.model.MetabolismSnapshotRecord
+import com.nutra.app.domain.model.SavedMealTemplate
+import com.nutra.app.domain.model.SavedMealTemplateItem
 import com.nutra.app.domain.model.ServingUnit
 import com.nutra.app.domain.model.ServingUnitLabels
 import com.nutra.app.domain.model.SupplementDefinition
@@ -30,7 +34,7 @@ import com.nutra.app.domain.usecase.TurkishTextNormalizer
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
-private val entityJson = Json { ignoreUnknownKeys = true }
+private val entityJson = Json { ignoreUnknownKeys = true; coerceInputValues = true }
 private val FOOD_CATEGORY_BY_NAME: Map<String, FoodCategory> = FoodCategory.entries.associateBy { it.name }
 private val MEAL_TYPE_BY_NAME: Map<String, MealType> = MealType.entries.associateBy { it.name }
 private val GOAL_TYPE_BY_NAME: Map<String, GoalType> = GoalType.entries.associateBy { it.name }
@@ -437,6 +441,7 @@ data class MetabolismSnapshotEntity(
     val confidenceScore: Int,
     val qualityLevel: String,
     val updatedAtMillis: Long,
+    val kalmanStateJson: String? = null,
 ) {
     fun toDomain(): MetabolismSnapshotRecord = MetabolismSnapshotRecord(
         dateIso = dateIso,
@@ -447,6 +452,7 @@ data class MetabolismSnapshotEntity(
         confidenceScore = confidenceScore,
         qualityLevel = qualityLevel,
         updatedAtMillis = updatedAtMillis,
+        kalmanStateJson = kalmanStateJson,
     )
 
     companion object {
@@ -459,6 +465,7 @@ data class MetabolismSnapshotEntity(
             confidenceScore = record.confidenceScore,
             qualityLevel = record.qualityLevel,
             updatedAtMillis = record.updatedAtMillis,
+            kalmanStateJson = record.kalmanStateJson,
         )
     }
 }
@@ -514,7 +521,7 @@ data class SupplementDefinitionEntity(
 @Entity(
     tableName = "supplement_logs",
     indices = [
-        Index(value = ["dateIso", "definitionId"], unique = true),
+        Index(value = ["dateIso", "definitionUid"], unique = true),
         Index(value = ["dateIso", "timestampMillis"]),
     ],
 )
@@ -527,6 +534,8 @@ data class SupplementLogEntity(
     val supplementName: String,
     val nutrientsJson: String,
     val timestampMillis: Long,
+    @ColumnInfo(defaultValue = "1.0")
+    val doseCount: Float = 1f,
 ) {
     fun toDomain(): SupplementLogEntry {
         val parsed = if (nutrientsJson.isBlank() || nutrientsJson == "[]") {
@@ -544,6 +553,7 @@ data class SupplementLogEntity(
             supplementName = supplementName,
             nutrients = parsed,
             timestampMillis = timestampMillis,
+            doseCount = doseCount.takeIf { it.isFinite() && it > 0f } ?: 1f,
         )
     }
 
@@ -552,10 +562,11 @@ data class SupplementLogEntity(
             id = entry.id,
             dateIso = entry.dateIso,
             definitionId = entry.definitionId,
-            definitionUid = entry.definitionUid,
+            definitionUid = entry.definitionUid.ifBlank { "LEGACY_${entry.definitionId}" },
             supplementName = entry.supplementName,
             nutrientsJson = entityJson.encodeToString(entry.nutrients),
             timestampMillis = entry.timestampMillis,
+            doseCount = entry.doseCount.takeIf { it.isFinite() && it > 0f } ?: 1f,
         )
     }
 }
@@ -575,6 +586,8 @@ data class BloodLabSessionEntity(
     val labName: String? = null,
     val note: String? = null,
     val createdAtMillis: Long,
+    @ColumnInfo(defaultValue = "'UNSPECIFIED'")
+    val fastingState: String = FastingState.UNSPECIFIED.name,
 ) {
     fun toDomain(): BloodLabSession = BloodLabSession(
         id = id,
@@ -583,6 +596,7 @@ data class BloodLabSessionEntity(
         labName = labName,
         note = note,
         createdAtMillis = createdAtMillis,
+        fastingState = FastingState.BY_NAME[fastingState] ?: FastingState.UNSPECIFIED,
     )
 
     companion object {
@@ -593,6 +607,7 @@ data class BloodLabSessionEntity(
             labName = session.labName,
             note = session.note,
             createdAtMillis = session.createdAtMillis,
+            fastingState = session.fastingState.name,
         )
     }
 }
@@ -602,7 +617,6 @@ data class BloodLabSessionEntity(
     indices = [
         Index(value = ["sessionId", "biomarkerType"], unique = true),
         Index(value = ["biomarkerType", "dateIso"]),
-        Index(value = ["sessionId"]),
     ],
 )
 data class BloodLabMeasurementEntity(
@@ -644,6 +658,57 @@ data class BloodLabMeasurementEntity(
             customRefMinCanonical = item.customRefMinCanonical,
             customRefMaxCanonical = item.customRefMaxCanonical,
             timestampMillis = item.timestampMillis,
+        )
+    }
+}
+
+@Entity(
+    tableName = "saved_meal_templates",
+    indices = [
+        Index(value = ["uid"], unique = true),
+    ],
+)
+data class SavedMealTemplateEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0L,
+    val uid: String,
+    val name: String,
+    val defaultMealType: String,
+    val itemsJson: String,
+    val totalCalories: Int,
+    val createdAtMillis: Long,
+    val updatedAtMillis: Long,
+) {
+    fun toDomain(): SavedMealTemplate {
+        val parsed = if (itemsJson.isBlank() || itemsJson == "[]") {
+            emptyList()
+        } else {
+            runCatching {
+                entityJson.decodeFromString<List<SavedMealTemplateItem>>(itemsJson)
+            }.getOrDefault(emptyList())
+        }
+        return SavedMealTemplate(
+            id = id,
+            uid = uid,
+            name = name,
+            defaultMealType = MEAL_TYPE_BY_NAME[defaultMealType] ?: MealType.LUNCH,
+            items = parsed,
+            totalCalories = totalCalories,
+            createdAtMillis = createdAtMillis,
+            updatedAtMillis = updatedAtMillis,
+        )
+    }
+
+    companion object {
+        fun fromDomain(item: SavedMealTemplate): SavedMealTemplateEntity = SavedMealTemplateEntity(
+            id = item.id,
+            uid = item.uid,
+            name = item.name,
+            defaultMealType = item.defaultMealType.name,
+            itemsJson = entityJson.encodeToString(item.items),
+            totalCalories = item.totalCalories,
+            createdAtMillis = item.createdAtMillis,
+            updatedAtMillis = item.updatedAtMillis,
         )
     }
 }

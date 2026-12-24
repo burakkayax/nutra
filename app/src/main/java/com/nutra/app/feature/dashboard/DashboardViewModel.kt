@@ -6,7 +6,15 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nutra.app.core.datastore.UserPreferencesDataStore
 import com.nutra.app.core.common.NutraFormatters
+import com.nutra.app.core.notification.WaterReminderScheduler
+import com.nutra.app.domain.intelligence.CustomPortionOptimizationResult
+import com.nutra.app.domain.intelligence.FoodCulinaryClassifier
 import com.nutra.app.domain.intelligence.FoodEligibilityPolicy
+import com.nutra.app.domain.intelligence.MealBudget
+import com.nutra.app.domain.intelligence.MealBudgetMode
+import com.nutra.app.domain.intelligence.PortionOptimizer
+import com.nutra.app.domain.model.AllergenTag
+import com.nutra.app.domain.model.ComboFoodEntry
 import com.nutra.app.domain.model.DailyNutritionSummary
 import com.nutra.app.domain.model.DailySupplementChecklistItem
 import com.nutra.app.domain.model.DietaryProfile
@@ -17,6 +25,8 @@ import com.nutra.app.domain.model.MacroGoals
 import com.nutra.app.domain.model.MealLogItem
 import com.nutra.app.domain.model.MealSummary
 import com.nutra.app.domain.model.MealType
+import com.nutra.app.domain.model.SavedMealTemplate
+import com.nutra.app.domain.model.SavedMealTemplateItem
 import com.nutra.app.domain.model.ServingUnitLabels
 import com.nutra.app.domain.model.SmartComboSuggestion
 import com.nutra.app.domain.model.SupplementDefinition
@@ -53,10 +63,13 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.temporal.TemporalAdjusters
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
+import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.roundToInt
 
 @Immutable
@@ -69,6 +82,15 @@ data class CustomFoodDraft(
     val protein: String = "",
     val carbs: String = "",
     val fat: String = "",
+    val fiber: String = "",
+    val sodiumMg: String = "",
+    val calciumMg: String = "",
+    val potassiumMg: String = "",
+    val ironMg: String = "",
+    val vitaminCMg: String = "",
+    val magnesiumMg: String = "",
+    val zincMg: String = "",
+    val vitaminB12Mcg: String = "",
 )
 
 @Immutable
@@ -78,6 +100,8 @@ data class DashboardUiState(
     val selectedDate: LocalDate = LocalDate.now(),
     val isWeekCalendarVisible: Boolean = false,
     val weekStart: LocalDate = LocalDate.now().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)),
+    val loggedDatesInWeek: ImmutableSet<String> = persistentSetOf(),
+    val lastWaterDeltaMl: Int? = null,
     val dailySummary: DailyNutritionSummary = DailyNutritionSummary(
         dateIso = LocalDate.now().toString(),
         goals = MacroGoals(),
@@ -103,6 +127,7 @@ data class LoggingSheetUiState(
     val rankedFoods: ImmutableList<FoodItem> = persistentListOf(),
     val smartCombos: ImmutableList<SmartComboSuggestion> = persistentListOf(),
     val hasStrictDietaryGuardrail: Boolean = false,
+    val excludedAllergens: ImmutableSet<AllergenTag> = persistentSetOf(),
     val selectedFoodForPortion: FoodItem? = null,
     val customFoodDraft: CustomFoodDraft = CustomFoodDraft(),
     val sheetFeedbackMessage: String? = null,
@@ -124,6 +149,7 @@ private data class DashboardBannerState(
     val lastDeletedItem: MealLogItem? = null,
     val statusBannerMessage: String? = null,
     val bannerEventId: Long = 0L,
+    val lastWaterDeltaMl: Int? = null,
 )
 
 private data class LoggingModalInternalState(
@@ -145,7 +171,12 @@ class DashboardViewModel @Inject constructor(
     private val preferencesDataStore: UserPreferencesDataStore,
     private val rankerAndComboEngine: ContextualMealRankerAndComboEngine,
     private val eligibilityPolicy: FoodEligibilityPolicy,
+    private val culinaryClassifier: FoodCulinaryClassifier = FoodCulinaryClassifier(),
+    private val portionOptimizer: PortionOptimizer = PortionOptimizer(),
 ) : ViewModel() {
+
+    @Inject
+    lateinit var waterReminderScheduler: WaterReminderScheduler
 
     private companion object {
         const val KEY_SELECTED_DATE_ISO = "dashboard_selected_date_iso"
@@ -167,7 +198,7 @@ class DashboardViewModel @Inject constructor(
         savedStateHandle.get<List<String>>(KEY_EXPANDED_MEALS)
             ?.mapNotNull { MEAL_TYPE_BY_NAME[it] }
             ?.toImmutableSet()
-            ?: persistentSetOf(),
+            ?: persistentSetOf(defaultMealForTime(LocalTime.now())),
     )
     private val bannerStateFlow = MutableStateFlow(DashboardBannerState())
     private val modalStateFlow = MutableStateFlow(LoggingModalInternalState())
@@ -189,6 +220,21 @@ class DashboardViewModel @Inject constructor(
         }
     }
 
+    private val loggedDatesInWeekFlow: StateFlow<ImmutableSet<String>> = selectedDateFlow
+        .map { it.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)) }
+        .distinctUntilChanged()
+        .flatMapLatest { weekStart ->
+            nutritionRepository.observeLoggedDatesInRange(
+                startDateIso = weekStart.toString(),
+                endDateIso = weekStart.plusDays(6).toString(),
+            ).map { it.toImmutableSet() }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(30_000),
+            initialValue = persistentSetOf(),
+        )
+
     /** Isolated supplement checklist stream so 1-tap check-ins never recompose Hero/Water/Meals. */
     val dailySupplements: StateFlow<ImmutableList<DailySupplementChecklistItem>> = combine(
         nutritionRepository.observeActiveSupplementDefinitions(),
@@ -206,6 +252,7 @@ class DashboardViewModel @Inject constructor(
                     definition = def,
                     isTakenToday = log != null,
                     logId = log?.id,
+                    doseCount = log?.doseCount ?: 1f,
                 )
             }.toImmutableList()
         }
@@ -216,6 +263,16 @@ class DashboardViewModel @Inject constructor(
             started = SharingStarted.WhileSubscribed(30_000),
             initialValue = persistentListOf(),
         )
+
+    val savedMealTemplates: StateFlow<ImmutableList<SavedMealTemplate>> =
+        nutritionRepository.observeSavedMealTemplates()
+            .map { it.toImmutableList() }
+            .distinctUntilChanged()
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(30_000),
+                initialValue = persistentListOf(),
+            )
 
     private val activeLoggingMealTypeFlow = modalStateFlow
         .map { it.activeLoggingMealType }
@@ -228,16 +285,18 @@ class DashboardViewModel @Inject constructor(
     val uiState: StateFlow<DashboardUiState> = combine(
         todayFlow,
         dateDependentSummaryFlow,
-        combine(expandedMealsFlow, isWeekCalendarVisibleFlow) { e, w -> e to w },
+        combine(expandedMealsFlow, isWeekCalendarVisibleFlow, loggedDatesInWeekFlow, ::Triple),
         activeLoggingMealTypeFlow,
         bannerStateFlow,
-    ) { today, (selectedDate, weekStart, summary), (expandedMeals, isWeekCalendarVisible), activeLoggingMeal, banner ->
+    ) { today, (selectedDate, weekStart, summary), (expandedMeals, isWeekCalendarVisible, loggedDates), activeLoggingMeal, banner ->
         DashboardUiState(
             isLoading = false,
             today = today,
             selectedDate = selectedDate,
             isWeekCalendarVisible = isWeekCalendarVisible,
             weekStart = weekStart,
+            loggedDatesInWeek = loggedDates,
+            lastWaterDeltaMl = banner.lastWaterDeltaMl,
             dailySummary = summary,
             expandedMeals = expandedMeals,
             activeLoggingMealType = activeLoggingMeal,
@@ -263,12 +322,32 @@ class DashboardViewModel @Inject constructor(
             initialValue = null,
         )
 
+    val customFoods: StateFlow<ImmutableList<FoodItem>> = cachedFoodsFlow
+        .map { foods -> foods.orEmpty().filter { it.isCustom }.toImmutableList() }
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(30_000),
+            initialValue = persistentListOf(),
+        )
+
     private val cachedRecentLogsFlow: StateFlow<List<MealLogItem>> = nutritionRepository
         .observeRecentHistoricalMealLogs()
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(30_000),
             initialValue = emptyList(),
+        )
+
+    val usualGramsByFoodId: StateFlow<Map<Long, Float>> = cachedRecentLogsFlow
+        .map { logs -> computeUsualGramsByFoodId(logs) }
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(30_000),
+            initialValue = emptyMap(),
         )
 
     private val dietaryProfileFlow: StateFlow<DietaryProfile> = preferencesDataStore.userProfileFlow
@@ -438,6 +517,7 @@ class DashboardViewModel @Inject constructor(
             rankedFoods = catalogAndCombos.rankedFoods,
             smartCombos = catalogAndCombos.smartCombos,
             hasStrictDietaryGuardrail = eligibilityPolicy.hasStrictAllergenOrDietRules(dietaryProfile),
+            excludedAllergens = dietaryProfile.excludedAllergens.toImmutableSet(),
             selectedFoodForPortion = modal.selectedFoodForPortion,
             customFoodDraft = modal.customFoodDraft,
             sheetFeedbackMessage = modal.sheetFeedbackMessage,
@@ -475,6 +555,18 @@ class DashboardViewModel @Inject constructor(
 
     fun selectDate(date: LocalDate) {
         updateSelectedDate(date)
+        bannerStateFlow.update { it.copy(lastWaterDeltaMl = null) }
+    }
+
+    fun selectPreviousDay() {
+        selectDate(selectedDateFlow.value.minusDays(1))
+    }
+
+    fun selectNextDay() {
+        val next = selectedDateFlow.value.plusDays(1)
+        if (!next.isAfter(todayFlow.value)) {
+            selectDate(next)
+        }
     }
 
     fun toggleWeekCalendar() {
@@ -486,13 +578,13 @@ class DashboardViewModel @Inject constructor(
     }
 
     fun shiftWeek(weeksDelta: Long) {
-        updateSelectedDate(selectedDateFlow.value.plusWeeks(weeksDelta))
+        selectDate(selectedDateFlow.value.plusWeeks(weeksDelta))
     }
 
     fun jumpToToday() {
         val now = LocalDate.now()
         todayFlow.value = now
-        updateSelectedDate(now)
+        selectDate(now)
     }
 
     fun toggleMealExpanded(mealType: MealType) {
@@ -502,9 +594,31 @@ class DashboardViewModel @Inject constructor(
     }
 
     fun addWater(deltaMl: Int) {
+        if (deltaMl == 0) return
         val dateIso = selectedDateFlow.value.toString()
         viewModelScope.launch {
+            val beforeWater = nutritionRepository.getWaterMl(dateIso)
             nutritionRepository.addWaterMl(dateIso, deltaMl)
+            val updatedWater = nutritionRepository.getWaterMl(dateIso)
+            val actualDelta = updatedWater - beforeWater
+            if (actualDelta != 0) {
+                bannerStateFlow.update { it.copy(lastWaterDeltaMl = actualDelta) }
+            }
+            if (deltaMl > 0 && dateIso == LocalDate.now().toString() && ::waterReminderScheduler.isInitialized) {
+                val goalMl = runCatching { preferencesDataStore.getSnapshot().goals.waterMl }.getOrNull()
+                if (goalMl != null && updatedWater >= goalMl) {
+                    waterReminderScheduler.dismissNotification()
+                }
+            }
+        }
+    }
+
+    fun undoLastWaterChange() {
+        val lastDelta = bannerStateFlow.getAndUpdate { it.copy(lastWaterDeltaMl = null) }.lastWaterDeltaMl ?: return
+        if (lastDelta == 0) return
+        val dateIso = selectedDateFlow.value.toString()
+        viewModelScope.launch {
+            nutritionRepository.addWaterMl(dateIso, -lastDelta)
         }
     }
 
@@ -593,12 +707,23 @@ class DashboardViewModel @Inject constructor(
     }
 
     fun quickLogDefaultFood(food: FoodItem) {
-        logFoodWithPortion(
-            food = food,
-            unitLabel = food.defaultUnitLabel,
-            unitGrams = food.defaultUnitGrams,
-            multiplier = 1f,
-        )
+        val usualGrams = usualGramsByFoodId.value[food.id]?.takeIf { it.isFinite() && it > 0f }
+        if (usualGrams != null && abs(usualGrams - food.defaultUnitGrams) / food.defaultUnitGrams.coerceAtLeast(1f) > 0.08f) {
+            val cleanUnit = resolvePreferredUnitForGrams(food, usualGrams)
+            logFoodWithPortion(
+                food = food,
+                unitLabel = cleanUnit.first,
+                unitGrams = cleanUnit.second,
+                multiplier = cleanUnit.third,
+            )
+        } else {
+            logFoodWithPortion(
+                food = food,
+                unitLabel = food.defaultUnitLabel,
+                unitGrams = food.defaultUnitGrams,
+                multiplier = 1f,
+            )
+        }
     }
 
     fun logFoodWithPortion(
@@ -675,6 +800,242 @@ class DashboardViewModel @Inject constructor(
         }
     }
 
+    fun updateLoggedItemUnitAndMeal(
+        item: MealLogItem,
+        newUnitLabel: String,
+        newUnitGrams: Float,
+        newMultiplier: Float,
+        newMealType: MealType,
+    ) {
+        if (!isUpdatingLoggedItem.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            try {
+                nutritionRepository.updateMealLogUnitAndMeal(
+                    logItem = item,
+                    newUnitLabel = newUnitLabel,
+                    newUnitGrams = newUnitGrams,
+                    newMultiplier = newMultiplier,
+                    newMealType = newMealType,
+                )
+                if (newMealType != item.mealType) {
+                    updateExpandedMeals { it + newMealType }
+                }
+                bannerStateFlow.update { it.copy(editingLogItem = null) }
+                if (newMealType != item.mealType) {
+                    showStatusBanner("${item.foodName} → ${newMealType.title} öğününe taşındı")
+                }
+            } finally {
+                isUpdatingLoggedItem.set(false)
+            }
+        }
+    }
+
+    fun copyYesterdayMeals() {
+        val targetDate = selectedDateFlow.value
+        val sourceDate = targetDate.minusDays(1)
+        viewModelScope.launch {
+            val copiedCount = nutritionRepository.copyMealsFromDate(
+                sourceDateIso = sourceDate.toString(),
+                targetDateIso = targetDate.toString(),
+            )
+            if (copiedCount > 0) {
+                showStatusBanner("Dünden $copiedCount besin kopyalandı")
+            } else {
+                showStatusBanner("Önceki günde kopyalanacak öğün bulunamadı")
+            }
+        }
+    }
+
+    fun copyYesterdayMeal(mealType: MealType) {
+        val targetDate = selectedDateFlow.value
+        val sourceDate = targetDate.minusDays(1)
+        viewModelScope.launch {
+            val copiedCount = nutritionRepository.copyMealsFromDate(
+                sourceDateIso = sourceDate.toString(),
+                targetDateIso = targetDate.toString(),
+                mealTypeFilter = mealType,
+            )
+            if (copiedCount > 0) {
+                updateExpandedMeals { it + mealType }
+                showStatusBanner("Dünkü ${mealType.title} ($copiedCount besin) kopyalandı")
+            } else {
+                showStatusBanner("Önceki gün ${mealType.title} öğününde kayıt yok")
+            }
+        }
+    }
+
+    fun logQuickCalories(
+        mealType: MealType,
+        label: String,
+        calories: Int,
+        proteinGrams: Float = 0f,
+        carbsGrams: Float = 0f,
+        fatGrams: Float = 0f,
+    ) {
+        val dateIso = selectedDateFlow.value.toString()
+        viewModelScope.launch {
+            val saved = nutritionRepository.logQuickCalories(
+                dateIso = dateIso,
+                mealType = mealType,
+                label = label,
+                calories = calories,
+                proteinGrams = proteinGrams,
+                carbsGrams = carbsGrams,
+                fatGrams = fatGrams,
+            )
+            updateExpandedMeals { it + mealType }
+            showStatusBanner("${saved.foodName} (${NutraFormatters.formatInt(saved.calories)} kcal) eklendi")
+        }
+    }
+
+    fun saveMealAsTemplate(mealType: MealType, name: String) {
+        val cleanName = name.trim().take(60)
+        if (cleanName.isBlank()) {
+            showStatusBanner("Şablon adı boş bırakılamaz")
+            return
+        }
+        val items = uiState.value.dailySummary.meals
+            .firstOrNull { it.mealType == mealType }
+            ?.items
+            .orEmpty()
+        if (items.isEmpty()) {
+            showStatusBanner("Bu öğünde kaydedilecek besin yok")
+            return
+        }
+        viewModelScope.launch {
+            val templateItems = items.map { log ->
+                SavedMealTemplateItem(
+                    foodId = log.foodId,
+                    foodName = log.foodName,
+                    unitLabel = log.unitLabel,
+                    multiplier = log.multiplier,
+                    totalGrams = log.totalGrams,
+                    calories = log.calories,
+                    proteinGrams = log.proteinGrams,
+                    carbsGrams = log.carbsGrams,
+                    fatGrams = log.fatGrams,
+                    baseUnit = log.baseUnit,
+                )
+            }
+            nutritionRepository.saveMealTemplate(
+                SavedMealTemplate(
+                    name = cleanName,
+                    defaultMealType = mealType,
+                    items = templateItems,
+                ),
+            )
+            showStatusBanner("\"$cleanName\" şablon olarak kaydedildi")
+        }
+    }
+
+    fun deleteSavedMealTemplate(templateId: Long) {
+        viewModelScope.launch {
+            nutritionRepository.deleteMealTemplate(templateId)
+            showStatusBanner("Kayıtlı öğün şablonu silindi")
+        }
+    }
+
+    fun previewBalancedTemplate(
+        template: SavedMealTemplate,
+        mealType: MealType = template.defaultMealType,
+    ): CustomPortionOptimizationResult {
+        val summary = uiState.value.dailySummary
+        val budget = buildRemainingBudgetForTemplate(summary, mealType)
+        val foodById = cachedFoodsFlow.value.orEmpty().associateBy { it.id }
+        val classifiedFoods = template.items.map { item ->
+            val food = item.foodId?.let { foodById[it] } ?: syntheticFoodFromTemplateItem(item)
+            culinaryClassifier.classifySingle(food)
+        }
+        return portionOptimizer.optimizePortions(
+            foods = classifiedFoods,
+            budget = budget,
+            usualGramsByFoodId = usualGramsByFoodId.value,
+        )
+    }
+
+    fun logSavedMealTemplate(
+        template: SavedMealTemplate,
+        mealType: MealType = template.defaultMealType,
+        balanceToRemainingMacros: Boolean = false,
+    ) {
+        if (template.items.isEmpty()) return
+        val dateIso = selectedDateFlow.value.toString()
+        viewModelScope.launch {
+            val entries = if (balanceToRemainingMacros) {
+                previewBalancedTemplate(template, mealType).items.map { it.toComboEntry() }
+            } else {
+                template.items.map { item ->
+                    ComboFoodEntry(
+                        foodId = item.foodId,
+                        foodName = item.foodName,
+                        unitLabel = item.unitLabel,
+                        multiplier = item.multiplier,
+                        totalGrams = item.totalGrams,
+                        calories = item.calories,
+                        proteinGrams = item.proteinGrams,
+                        carbsGrams = item.carbsGrams,
+                        fatGrams = item.fatGrams,
+                        baseUnit = item.baseUnit,
+                    )
+                }
+            }
+            if (entries.isEmpty()) return@launch
+            nutritionRepository.logComboItemsToMeal(dateIso, mealType, entries)
+            updateExpandedMeals { it + mealType }
+            val totalCal = entries.sumOf { it.calories }
+            val suffix = if (balanceToRemainingMacros) " (kalan makroya dengelendi)" else ""
+            showStatusBanner("${template.name} · ${NutraFormatters.formatInt(totalCal)} kcal eklendi$suffix")
+        }
+    }
+
+    fun updateCustomFood(foodId: Long, draft: CustomFoodDraft): String? {
+        val parsedGrams = NutraFormatters.parseLocalizedFloat(draft.unitGrams)
+            ?: return "Geçerli bir porsiyon miktarı gir"
+        val parsedCalories = draft.calories.trim().toIntOrNull()
+            ?: return "Geçerli bir kalori değeri gir"
+        val parsedProtein = NutraFormatters.parseLocalizedFloat(draft.protein) ?: 0f
+        val parsedCarbs = NutraFormatters.parseLocalizedFloat(draft.carbs) ?: 0f
+        val parsedFat = NutraFormatters.parseLocalizedFloat(draft.fat) ?: 0f
+        val validation = buildValidatedCustomFoodFromDraft(
+            draft = draft,
+            name = draft.name,
+            unitLabel = draft.unitLabel,
+            unitGrams = parsedGrams,
+            caloriesPerServing = parsedCalories,
+            proteinPerServing = parsedProtein,
+            carbsPerServing = parsedCarbs,
+            fatPerServing = parsedFat,
+            baseUnit = draft.baseUnit,
+        )
+        val builtFood = when (validation) {
+            is CustomFoodValidationResult.Invalid -> return validation.errorMessage
+            is CustomFoodValidationResult.Valid -> validation.food.copy(id = foodId)
+        }
+        viewModelScope.launch {
+            val updated = nutritionRepository.updateCustomFood(builtFood)
+            if (updated != null) {
+                showStatusBanner("${updated.name} güncellendi")
+            } else {
+                showStatusBanner("Özel besin güncellenemedi")
+            }
+        }
+        return null
+    }
+
+    fun deleteCustomFood(foodId: Long) {
+        viewModelScope.launch {
+            val deleted = nutritionRepository.deleteCustomFood(foodId)
+            if (deleted) {
+                showStatusBanner("Özel besin silindi")
+            }
+        }
+    }
+
+    fun findFoodById(foodId: Long?): FoodItem? {
+        if (foodId == null) return null
+        return cachedFoodsFlow.value?.firstOrNull { it.id == foodId }
+    }
+
     fun deleteLoggedItem(item: MealLogItem) {
         viewModelScope.launch {
             nutritionRepository.deleteMealLog(item.id)
@@ -701,9 +1062,11 @@ class DashboardViewModel @Inject constructor(
         }
     }
 
-    fun onIntelligenceMealLogged(mealType: MealType, message: String) {
+    fun onIntelligenceMealLogged(mealType: MealType, message: String, showBanner: Boolean = true) {
         updateExpandedMeals { it + mealType }
-        showStatusBanner(message)
+        if (showBanner) {
+            showStatusBanner(message)
+        }
     }
 
     fun undoDeleteLoggedItem() {
@@ -732,7 +1095,9 @@ class DashboardViewModel @Inject constructor(
         fatPerServing: Float,
         baseUnit: String = "g",
     ) {
-        val validation = CustomFoodValidator.validateAndBuild(
+        val currentDraft = modalStateFlow.value.customFoodDraft
+        val validation = buildValidatedCustomFoodFromDraft(
+            draft = currentDraft,
             name = name,
             unitLabel = unitLabel,
             unitGrams = unitGrams,
@@ -783,6 +1148,46 @@ class DashboardViewModel @Inject constructor(
         }
     }
 
+    fun setSupplementDose(definition: SupplementDefinition, doseCount: Float) {
+        val dateIso = selectedDateFlow.value.toString()
+        viewModelScope.launch {
+            nutritionRepository.logSupplementWithDose(dateIso, definition, doseCount)
+        }
+    }
+
+    private fun buildValidatedCustomFoodFromDraft(
+        draft: CustomFoodDraft,
+        name: String,
+        unitLabel: String,
+        unitGrams: Float,
+        caloriesPerServing: Int,
+        proteinPerServing: Float,
+        carbsPerServing: Float,
+        fatPerServing: Float,
+        baseUnit: String,
+    ): CustomFoodValidationResult = CustomFoodValidator.validateAndBuild(
+        name = name,
+        unitLabel = unitLabel,
+        unitGrams = unitGrams,
+        caloriesPerServing = caloriesPerServing,
+        proteinPerServing = proteinPerServing,
+        carbsPerServing = carbsPerServing,
+        fatPerServing = fatPerServing,
+        baseUnit = baseUnit,
+        fiberPerServing = parseOptionalMicro(draft.fiber),
+        sodiumMgPerServing = parseOptionalMicro(draft.sodiumMg),
+        calciumMgPerServing = parseOptionalMicro(draft.calciumMg),
+        potassiumMgPerServing = parseOptionalMicro(draft.potassiumMg),
+        ironMgPerServing = parseOptionalMicro(draft.ironMg),
+        vitaminCMgPerServing = parseOptionalMicro(draft.vitaminCMg),
+        magnesiumMgPerServing = parseOptionalMicro(draft.magnesiumMg),
+        zincMgPerServing = parseOptionalMicro(draft.zincMg),
+        vitaminB12McgPerServing = parseOptionalMicro(draft.vitaminB12Mcg),
+    )
+
+    private fun parseOptionalMicro(raw: String): Float? =
+        raw.trim().takeIf { it.isNotEmpty() }?.let { NutraFormatters.parseLocalizedFloat(it) }
+
     private fun emitSheetFeedback(message: String) {
         val feedbackId = sheetFeedbackSeq.incrementAndGet()
         modalStateFlow.update {
@@ -792,4 +1197,120 @@ class DashboardViewModel @Inject constructor(
             )
         }
     }
+}
+
+private fun defaultMealForTime(time: LocalTime): MealType = when (time.hour) {
+    in 5..10 -> MealType.BREAKFAST
+    in 11..15 -> MealType.LUNCH
+    in 16..20 -> MealType.DINNER
+    else -> MealType.SNACK
+}
+
+private fun computeUsualGramsByFoodId(logs: List<MealLogItem>): Map<Long, Float> {
+    if (logs.isEmpty()) return emptyMap()
+    val grouped = HashMap<Long, MutableList<Float>>()
+    for (log in logs) {
+        val fid = log.foodId ?: continue
+        if (log.totalGrams.isFinite() && log.totalGrams > 0f) {
+            grouped.getOrPut(fid) { ArrayList(4) }.add(log.totalGrams)
+        }
+    }
+    if (grouped.isEmpty()) return emptyMap()
+    val result = HashMap<Long, Float>(grouped.size)
+    for ((fid, samples) in grouped) {
+        if (samples.size < 2) {
+            result[fid] = samples[0]
+        } else {
+            samples.sort()
+            val mid = samples.size / 2
+            result[fid] = if (samples.size % 2 == 1) {
+                samples[mid]
+            } else {
+                (samples[mid - 1] + samples[mid]) / 2f
+            }
+        }
+    }
+    return result
+}
+
+private fun resolvePreferredUnitForGrams(food: FoodItem, targetGrams: Float): Triple<String, Float, Float> {
+    val cleanMultipliers = floatArrayOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 2.5f, 3f, 4f)
+    for (unit in food.allUnits) {
+        if (ServingUnitLabels.isRawUnitLabel(unit.label)) continue
+        if (!unit.grams.isFinite() || unit.grams <= 0f) continue
+        for (m in cleanMultipliers) {
+            val g = unit.grams * m
+            if (abs(g - targetGrams) / targetGrams.coerceAtLeast(10f) <= 0.08f) {
+                return Triple(unit.label, unit.grams, m)
+            }
+        }
+    }
+    val rounded = targetGrams.roundToInt().coerceIn(1, 3000).toFloat()
+    return Triple(ServingUnitLabels.rawUnitFor(food.baseUnit), 1f, rounded)
+}
+
+private fun buildRemainingBudgetForTemplate(
+    summary: DailyNutritionSummary,
+    mealType: MealType,
+): MealBudget {
+    val goals = summary.goals
+    val remCal = goals.calories - summary.consumedCalories
+    val remP = (goals.proteinGrams - summary.consumedProtein).coerceAtLeast(0f)
+    val remC = (goals.carbsGrams - summary.consumedCarbs).coerceAtLeast(0f)
+    val remF = (goals.fatGrams - summary.consumedFat).coerceAtLeast(0f)
+    return if (remCal >= 150) {
+        MealBudget(
+            mealType = mealType,
+            targetCalories = remCal.coerceAtLeast(150),
+            targetProteinGrams = max(10f, remP),
+            targetCarbsGrams = max(10f, remC),
+            targetFatGrams = max(5f, remF),
+            dailyRemainingCalories = remCal,
+            dailyRemainingProtein = remP,
+            dailyRemainingCarbs = remC,
+            dailyRemainingFat = remF,
+            mode = MealBudgetMode.REMAINING_FOR_DAY,
+            budgetSummaryText = "Kalan hedef: ${NutraFormatters.formatInt(remCal)} kcal",
+        )
+    } else {
+        val share = when (mealType) {
+            MealType.BREAKFAST -> 0.25f
+            MealType.LUNCH -> 0.32f
+            MealType.DINNER -> 0.32f
+            MealType.SNACK -> 0.15f
+        }
+        val targetCal = (goals.calories * share).roundToInt().coerceAtLeast(180)
+        MealBudget(
+            mealType = mealType,
+            targetCalories = targetCal,
+            targetProteinGrams = max(10f, goals.proteinGrams * share),
+            targetCarbsGrams = max(15f, goals.carbsGrams * share),
+            targetFatGrams = max(6f, goals.fatGrams * share),
+            dailyRemainingCalories = remCal,
+            dailyRemainingProtein = remP,
+            dailyRemainingCarbs = remC,
+            dailyRemainingFat = remF,
+            mode = MealBudgetMode.LIGHT_OVER_BUDGET,
+            budgetSummaryText = "Hafif öğün hedefi: ${NutraFormatters.formatInt(targetCal)} kcal",
+        )
+    }
+}
+
+private fun syntheticFoodFromTemplateItem(item: SavedMealTemplateItem): FoodItem {
+    val safeGrams = item.totalGrams.takeIf { it.isFinite() && it > 0f } ?: 100f
+    val factor = 100f / safeGrams
+    return FoodItem(
+        id = item.foodId ?: 0L,
+        name = item.foodName,
+        subtitle = "Kayıtlı öğün",
+        category = FoodCategory.HOME_COOKED,
+        caloriesPer100g = (item.calories * factor).roundToInt().coerceAtLeast(0),
+        proteinPer100g = (item.proteinGrams * factor).coerceIn(0f, 100f),
+        carbsPer100g = (item.carbsGrams * factor).coerceIn(0f, 100f),
+        fatPer100g = (item.fatGrams * factor).coerceIn(0f, 100f),
+        defaultUnitLabel = item.unitLabel.ifBlank { "1 Porsiyon" },
+        defaultUnitGrams = safeGrams,
+        baseUnit = ServingUnitLabels.normalizedBaseUnit(item.baseUnit),
+        isCustom = item.foodId == null,
+    )
 }

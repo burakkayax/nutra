@@ -43,8 +43,10 @@ internal object PortionConstraintResolver {
                 normName.contains("tulum") || normName.contains("hellim") -> CulinarySubRole.CHEESE
             normName.contains("ayran") || normName.contains("cacik") || normName.contains("haydari") ->
                 CulinarySubRole.SAVORY_DAIRY
-            normName.contains("yogurt") || normName.contains("kefir") || normName.contains("sut") ->
+            normName.contains("yogurt") || normName.contains("kefir") ->
                 CulinarySubRole.YOGURT_MILK
+            normName.contains("sut") ->
+                CulinarySubRole.MILK_DRINK
             else -> CulinarySubRole.GENERAL
         }
         MealRole.CARB_BASE -> when {
@@ -80,6 +82,15 @@ internal object PortionConstraintResolver {
         val isKaymak = normName.contains("kaymak") && !normName.contains("kaymaksiz")
         val isPickleOrSpicyMeze = normName.contains("tursu") || normName.contains("acili ezme")
         val isHumusOrDip = normName.contains("humus") || normName.contains("haydari")
+        val isDriedFruit = normName.contains("kuru kayisi") || normName.contains("kuru uzum") ||
+            normName.contains("kuru incir") || normName.contains("hurma") ||
+            normName.contains("kuru erik") || normName.contains("kuru dut")
+        val isProcessedMeat = normName.contains("sucuk") || normName.contains("pastirma") ||
+            normName.contains("salam") || normName.contains("sosis") ||
+            normName.contains("kavurma") || normName.contains("jambon")
+        val isPastry = normName.contains("borek") || normName.contains("pogaca") ||
+            normName.contains("acma") || normName.contains("simit") ||
+            normName.contains("gozleme") || normName.contains("lahmacun") || normName.contains("pide")
 
         return when {
             isProteinPowder -> PortionConstraint(minGrams = 20f, maxGrams = 45f, typicalGrams = 30f, gramStep = 5f)
@@ -89,6 +100,9 @@ internal object PortionConstraintResolver {
                 typicalGrams = defaultG.coerceIn(80f, 180f),
                 gramStep = 10f,
             )
+            isDriedFruit -> PortionConstraint(minGrams = 15f, maxGrams = 50f, typicalGrams = 30f, gramStep = 5f)
+            isProcessedMeat -> PortionConstraint(minGrams = 25f, maxGrams = 80f, typicalGrams = 45f, gramStep = 5f)
+            isPastry -> PortionConstraint(minGrams = 60f, maxGrams = 200f, typicalGrams = 110f, gramStep = 10f)
             isEgg -> PortionConstraint(minGrams = 50f, maxGrams = 200f, typicalGrams = 100f, gramStep = 50f)
             isCheese -> PortionConstraint(minGrams = 25f, maxGrams = 120f, typicalGrams = 45f, gramStep = 10f)
             isBread -> PortionConstraint(minGrams = 25f, maxGrams = 120f, typicalGrams = 50f, gramStep = 10f)

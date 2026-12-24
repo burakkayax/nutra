@@ -42,12 +42,12 @@ class CatalogClassificationExhaustiveTest {
     @Test
     fun all621CatalogFoods_classifyWithValidFiniteBoundsAndUniqueFeedbackKeys() {
         val catalog = indexedCatalog()
-        assertEquals(621, catalog.size)
+        assertEquals(com.nutra.app.core.database.TurkishFoodSeedCatalog.EXPECTED_CATALOG_SIZE, catalog.size)
 
         val classified = classifier.classifyCatalog(catalog)
-        assertEquals(621, classified.size)
+        assertEquals(com.nutra.app.core.database.TurkishFoodSeedCatalog.EXPECTED_CATALOG_SIZE, classified.size)
 
-        val keys = HashSet<String>(621)
+        val keys = HashSet<String>(catalog.size)
         var readyCount = 0
         var cookingOnlyCount = 0
 

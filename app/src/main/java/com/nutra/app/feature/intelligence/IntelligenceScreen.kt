@@ -1,6 +1,8 @@
 package com.nutra.app.feature.intelligence
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -41,11 +43,13 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -85,6 +89,7 @@ import com.nutra.app.domain.intelligence.MealRecommendation
 import com.nutra.app.domain.intelligence.RecommendedFoodPortion
 import com.nutra.app.domain.model.MealType
 import com.nutra.app.domain.model.ServingUnitLabels
+import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
@@ -110,6 +115,16 @@ fun NutraIntelligenceScreen(
     )
 
     val reducedMotion = NutraTheme.reducedMotion
+    var refreshScrollTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(refreshScrollTick, reducedMotion) {
+        if (refreshScrollTick > 0) {
+            if (reducedMotion) {
+                listState.scrollToItem(0)
+            } else {
+                listState.animateScrollToItem(0)
+            }
+        }
+    }
     LaunchedEffect(state.selectedMealType, reducedMotion) {
         val targetIdx = MealType.entries.indexOf(state.selectedMealType).coerceAtLeast(0)
         if (reducedMotion) {
@@ -143,8 +158,13 @@ fun NutraIntelligenceScreen(
                 onAdjustPortion = viewModel::adjustRecommendationItemGrams,
                 onResetPortions = viewModel::resetRecommendationPortions,
                 onDislikeFood = viewModel::dislikeFood,
+                onTogglePinFood = viewModel::togglePinFood,
+                onSwapFood = viewModel::swapRecommendationItem,
                 onLogRecommendation = { rec -> viewModel.logRecommendation(rec, onLogged = onLoggedMeal) },
-                onRefreshAlternatives = viewModel::refreshAlternatives,
+                onRefreshAlternatives = {
+                    viewModel.refreshAlternatives()
+                    refreshScrollTick++
+                },
                 listState = listState,
                 topPadding = maxOf(defaultTopPadding, measuredHeaderHeight + 8.dp),
             )
@@ -199,6 +219,8 @@ private fun RecommendationsTabContent(
     onAdjustPortion: (String, RecommendedFoodPortion, Float) -> Unit,
     onResetPortions: (String) -> Unit,
     onDislikeFood: (RecommendedFoodPortion) -> Unit,
+    onTogglePinFood: (RecommendedFoodPortion) -> Unit,
+    onSwapFood: (MealRecommendation, RecommendedFoodPortion) -> Unit,
     onLogRecommendation: (MealRecommendation) -> Unit,
     onRefreshAlternatives: () -> Unit,
     listState: LazyListState,
@@ -279,12 +301,15 @@ private fun RecommendationsTabContent(
             items(report.recommendations, key = { it.id }, contentType = { "recommendation_card" }) { effective ->
                 RecommendationDetailCard(
                     recommendation = effective,
+                    pinnedFoodKeys = state.pinnedFoodKeys,
                     hasManualEdits = hasManualEdits(effective),
                     onAdjustPortion = { portion, delta ->
                         onAdjustPortion(effective.id, portion, delta)
                     },
                     onResetPortions = { onResetPortions(effective.id) },
                     onDislikeFood = onDislikeFood,
+                    onTogglePinFood = onTogglePinFood,
+                    onSwapFood = { portion -> onSwapFood(effective, portion) },
                     onAcceptAndLog = { onLogRecommendation(effective) },
                     modifier = Modifier.animateItem(),
                 )
@@ -308,10 +333,13 @@ private fun RecommendationsTabContent(
 @Composable
 private fun RecommendationDetailCard(
     recommendation: MealRecommendation,
+    pinnedFoodKeys: ImmutableSet<String>,
     hasManualEdits: Boolean,
     onAdjustPortion: (RecommendedFoodPortion, Float) -> Unit,
     onResetPortions: () -> Unit,
     onDislikeFood: (RecommendedFoodPortion) -> Unit,
+    onTogglePinFood: (RecommendedFoodPortion) -> Unit,
+    onSwapFood: (RecommendedFoodPortion) -> Unit,
     onAcceptAndLog: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -368,11 +396,14 @@ private fun RecommendationDetailCard(
         // 2. Scannable food items list (with optional inline portion editing)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             recommendation.items.forEachIndexed { idx, portion ->
-                if (idx > 0 && isEditingPortions) NutraDivider()
+                if (idx > 0) NutraDivider()
                 RecommendedPortionRow(
                     portion = portion,
+                    isPinned = portion.feedbackKey in pinnedFoodKeys,
                     isEditing = isEditingPortions,
                     onAdjustGrams = { delta -> onAdjustPortion(portion, delta) },
+                    onTogglePin = { onTogglePinFood(portion) },
+                    onSwap = { onSwapFood(portion) },
                     onDislike = { onDislikeFood(portion) },
                 )
             }
@@ -424,14 +455,15 @@ private fun RecommendationDetailCard(
         // 4. Expanded details: Daily goal impact, reasons, and micronutrients
         AnimatedVisibility(
             visible = isDetailsExpanded,
-            enter = expandVertically(tween(200)) + fadeIn(tween(160)),
-            exit = shrinkVertically(tween(160)) + fadeOut(tween(120)),
+            enter = if (reducedMotion) EnterTransition.None else expandVertically(tween(200)) + fadeIn(tween(160)),
+            exit = if (reducedMotion) ExitTransition.None else shrinkVertically(tween(160)) + fadeOut(tween(120)),
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 // Daily goal impact preview
+                val isOverGoal = recommendation.goalImpact.caloriePercentAfter > 105
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -443,7 +475,7 @@ private fun RecommendationDetailCard(
                     Text(
                         text = recommendation.goalImpact.impactSummary,
                         style = NutraTheme.typography.caption,
-                        color = colors.textPrimary,
+                        color = if (isOverGoal) colors.warningText else colors.textPrimary,
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -453,12 +485,12 @@ private fun RecommendationDetailCard(
                             Text(
                                 text = "Kalori %${recommendation.goalImpact.caloriePercentAfter}",
                                 style = NutraTheme.typography.caption,
-                                color = colors.textSecondary,
+                                color = if (isOverGoal) colors.warningText else colors.textSecondary,
                             )
                             NutraLinearProgress(
                                 progress = recommendation.goalImpact.caloriesAfter.toFloat() /
                                     recommendation.goalImpact.calorieGoal.coerceAtLeast(1).toFloat(),
-                                color = colors.accent,
+                                color = if (isOverGoal) colors.warning else colors.accent,
                                 height = 4.dp,
                             )
                         }
@@ -558,7 +590,11 @@ private fun RecommendationDetailCard(
             )
         }
 
-        AnimatedVisibility(visible = isEditingPortions && hasManualEdits) {
+        AnimatedVisibility(
+            visible = isEditingPortions && hasManualEdits,
+            enter = if (reducedMotion) EnterTransition.None else expandVertically(tween(180)) + fadeIn(tween(140)),
+            exit = if (reducedMotion) ExitTransition.None else shrinkVertically(tween(140)) + fadeOut(tween(100)),
+        ) {
             NutraButton(
                 text = "Otomatik porsiyona dön",
                 onClick = onResetPortions,
@@ -573,8 +609,11 @@ private fun RecommendationDetailCard(
 @Composable
 private fun RecommendedPortionRow(
     portion: RecommendedFoodPortion,
+    isPinned: Boolean,
     isEditing: Boolean,
     onAdjustGrams: (Float) -> Unit,
+    onTogglePin: () -> Unit,
+    onSwap: () -> Unit,
     onDislike: (() -> Unit)? = null,
 ) {
     val colors = NutraTheme.colors
@@ -589,78 +628,139 @@ private fun RecommendedPortionRow(
         else ->
             "${NutraFormatters.formatMultiplier(portion.multiplier)}x $cleanLabel (${portion.totalGrams.roundToInt()} $suffix)"
     }
-    val step = if (portion.maxGrams <= 60f) 5f else if (portion.maxGrams <= 150f) 10f else 20f
+    val step = if (!ServingUnitLabels.isRawUnitLabel(cleanLabel) && portion.unitGrams in 15f..150f) {
+        if (portion.unitGrams > 60f) portion.unitGrams * 0.5f else portion.unitGrams
+    } else {
+        if (portion.maxGrams <= 60f) 5f else if (portion.maxGrams <= 150f) 10f else 20f
+    }
 
     if (!isEditing) {
-        Row(
+        Column(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Text(
-                text = portion.food.name,
-                style = NutraTheme.typography.body,
-                color = colors.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).padding(end = 12.dp),
-            )
-            Text(
-                text = quantityText,
-                style = NutraTheme.typography.caption,
-                color = colors.textSecondary,
-                maxLines = 1,
-            )
-        }
-    } else {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
                 Text(
                     text = portion.food.name,
-                    style = NutraTheme.typography.label,
+                    style = NutraTheme.typography.body,
                     color = colors.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 12.dp),
                 )
                 Text(
-                    text = "$quantityText · ${NutraFormatters.formatInt(portion.calories)} kcal · P ${NutraFormatters.formatMacroGrams(portion.proteinGrams)}g",
+                    text = quantityText,
                     style = NutraTheme.typography.caption,
                     color = colors.textSecondary,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
-
             Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                NutraStepperButton(
-                    icon = NutraIcons.Remove,
-                    contentDescription = "Porsiyonu azalt",
-                    onClick = { onAdjustGrams(-step) },
-                    enabled = portion.totalGrams > portion.minGrams + 1f,
+                Text(
+                    text = "${NutraFormatters.formatInt(portion.calories)} kcal · P ${NutraFormatters.formatMacroGrams(portion.proteinGrams)}g",
+                    style = NutraTheme.typography.caption,
+                    color = colors.textTertiary,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f),
                 )
-                NutraStepperButton(
-                    icon = Icons.Rounded.Add,
-                    contentDescription = "Porsiyonu artır",
-                    onClick = { onAdjustGrams(step) },
-                    enabled = portion.totalGrams < portion.maxGrams - 1f,
-                )
-                if (onDislike != null) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     NutraIconButton(
-                        icon = Icons.Rounded.Close,
-                        contentDescription = "${portion.food.name} besinini bir daha önerme",
-                        onClick = onDislike,
-                        size = 44.dp,
-                        iconSize = 18.dp,
-                        containerColor = colors.dangerSoft,
-                        contentColor = colors.dangerText,
+                        icon = Icons.Rounded.Star,
+                        contentDescription = if (isPinned) "${portion.food.name} sabitlemesini kaldır" else "${portion.food.name} önerilerde sabitle",
+                        onClick = onTogglePin,
+                        size = 40.dp,
+                        iconSize = 17.dp,
+                        containerColor = if (isPinned) colors.accentSoft else colors.surfaceMuted,
+                        contentColor = if (isPinned) colors.accent else colors.textTertiary,
                     )
+                    NutraIconButton(
+                        icon = Icons.Rounded.Refresh,
+                        contentDescription = "${portion.food.name} yerine alternatif öner",
+                        onClick = onSwap,
+                        size = 40.dp,
+                        iconSize = 17.dp,
+                        containerColor = colors.surfaceMuted,
+                        contentColor = colors.textSecondary,
+                    )
+                    if (onDislike != null) {
+                        NutraIconButton(
+                            icon = Icons.Rounded.Close,
+                            contentDescription = "${portion.food.name} besinini bir daha önerme",
+                            onClick = onDislike,
+                            size = 40.dp,
+                            iconSize = 17.dp,
+                            containerColor = colors.dangerSoft,
+                            contentColor = colors.dangerText,
+                        )
+                    }
+                }
+            }
+        }
+    } else {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = portion.food.name,
+                        style = NutraTheme.typography.label,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "$quantityText · ${NutraFormatters.formatInt(portion.calories)} kcal · P ${NutraFormatters.formatMacroGrams(portion.proteinGrams)}g",
+                        style = NutraTheme.typography.caption,
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    NutraStepperButton(
+                        icon = NutraIcons.Remove,
+                        contentDescription = "Porsiyonu azalt",
+                        onClick = { onAdjustGrams(-step) },
+                        enabled = portion.totalGrams > portion.minGrams + 1f,
+                    )
+                    NutraStepperButton(
+                        icon = Icons.Rounded.Add,
+                        contentDescription = "Porsiyonu artır",
+                        onClick = { onAdjustGrams(step) },
+                        enabled = portion.totalGrams < portion.maxGrams - 1f,
+                    )
+                    if (onDislike != null) {
+                        NutraIconButton(
+                            icon = Icons.Rounded.Close,
+                            contentDescription = "${portion.food.name} besinini bir daha önerme",
+                            onClick = onDislike,
+                            size = 44.dp,
+                            iconSize = 18.dp,
+                            containerColor = colors.dangerSoft,
+                            contentColor = colors.dangerText,
+                        )
+                    }
                 }
             }
         }

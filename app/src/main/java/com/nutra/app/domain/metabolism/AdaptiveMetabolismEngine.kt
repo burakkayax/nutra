@@ -2,12 +2,15 @@ package com.nutra.app.domain.metabolism
 
 import com.nutra.app.domain.model.BiologicalSex
 import com.nutra.app.domain.model.GoalHistoryEntry
+import com.nutra.app.domain.model.MetabolismSnapshotRecord
 import com.nutra.app.domain.model.UserProfile
 import com.nutra.app.domain.model.WeightEntry
 import com.nutra.app.domain.usecase.NutritionCalculatorUseCase
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import java.time.LocalDate
 import javax.inject.Inject
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -16,10 +19,10 @@ import kotlin.math.roundToInt
  *
  * Delegates specialized analytical stages to cohesive collaborators:
  * - [WeightSignalProcessor]: daily dedup, outlier rejection, time-aware EMA, MAD volatility & OLS velocity.
- * - [IntakeQualityAnalyzer]: meal logging completeness & reliability report.
- * - [KalmanTdeeEstimator]: 1D Bayesian / Kalman latent TDEE estimator with Huber gating.
- * - [PlateauDiagnosticEvaluator]: O(W) backward OLS stall detector & 5-hypothesis evaluation.
- * - [CalorieProposalAndProjectionPolicy]: clinical guardrails, calorie proposals & Hall/Forbes projection.
+ * - [IntakeQualityAnalyzer]: meal logging completeness, OMAD-friendly checks & weekday/weekend breakdown.
+ * - [KalmanTdeeEstimator]: 2D daily state-space Kalman filter for latent weight & TDEE with linear Huber gating.
+ * - [PlateauDiagnosticEvaluator]: O(W) backward OLS stall detector & normalized 5-hypothesis evaluation.
+ * - [CalorieProposalAndProjectionPolicy]: clinical guardrails, calorie proposals & PAL-Hall/Forbes projection.
  */
 open class AdaptiveMetabolismEngine @Inject constructor(
     private val nutritionCalculator: NutritionCalculatorUseCase,
@@ -42,6 +45,7 @@ open class AdaptiveMetabolismEngine @Inject constructor(
         weightEntries: List<WeightEntry>,
         goalHistory: List<GoalHistoryEntry> = emptyList(),
         today: LocalDate = LocalDate.now(),
+        warmStartSnapshot: MetabolismSnapshotRecord? = null,
     ): MetabolismAnalysisResult {
         val guardrailState = resolveGuardrailState(profile)
         val guardrailNotice = buildGuardrailNotice(guardrailState, profile.age)
@@ -53,13 +57,20 @@ open class AdaptiveMetabolismEngine @Inject constructor(
         val currentRawWeight = validWeighIns.lastOrNull()?.weightKg
         val safeProfileWeight = (if (profile.currentWeightKg.isFinite()) profile.currentWeightKg else 75f).coerceIn(35f, 250f)
         val safeTargetWeight = (if (profile.targetWeightKg.isFinite()) profile.targetWeightKg else safeProfileWeight).coerceIn(35f, 250f)
-        val referenceWeightKg = currentRawWeight ?: safeProfileWeight
 
+        val lookbackStart = today.minusDays(LOOKBACK_DAYS - 1)
+        val smoothedWeighIns = WeightSignalProcessor.computeTimeAwareTrend(validWeighIns)
+        val dailyTrendByDate = WeightSignalProcessor.interpolateDailyTrend(smoothedWeighIns, lookbackStart, today)
+        val trendWeightRef = smoothedWeighIns.lastOrNull()?.trendWeightKg ?: safeProfileWeight
+        val scaleVolatilityKg = WeightSignalProcessor.computeScaleVolatility(smoothedWeighIns)
+        val weeklyRateKg = WeightSignalProcessor.computeRecentWeeklyRate(smoothedWeighIns, dailyTrendByDate, today)
+
+        // Anchor prior BMR/TDEE on trend weight (never noisy single-day raw scale fluctuations)
         val priorBmr = computeMifflinBmr(
             sex = profile.sex,
             age = profile.age,
             heightCm = profile.heightCm,
-            weightKg = referenceWeightKg,
+            weightKg = trendWeightRef,
         )
         val priorTdee = (priorBmr * profile.activityLevel.multiplier).roundToInt().coerceIn(1100, 5200)
 
@@ -71,26 +82,24 @@ open class AdaptiveMetabolismEngine @Inject constructor(
             today = today,
         )
 
-        val lookbackStart = today.minusDays(LOOKBACK_DAYS - 1)
-        val smoothedWeighIns = WeightSignalProcessor.computeTimeAwareTrend(validWeighIns)
-        val dailyTrendByDate = WeightSignalProcessor.interpolateDailyTrend(smoothedWeighIns, lookbackStart, today)
-        val currentTrendWeightKg = smoothedWeighIns.lastOrNull()?.trendWeightKg ?: referenceWeightKg
-        val scaleVolatilityKg = WeightSignalProcessor.computeScaleVolatility(smoothedWeighIns)
-        val weeklyRateKg = WeightSignalProcessor.computeRecentWeeklyRate(smoothedWeighIns, dailyTrendByDate, today)
-
         val kalmanResult = KalmanTdeeEstimator.estimate(
             profile = profile,
             priorTdeeAtCurrent = priorTdee,
-            smoothedWeighIns = smoothedWeighIns,
-            dailyTrendByDate = dailyTrendByDate,
+            validWeighIns = validWeighIns,
             intakeByDate = intakeSummary.intakeByDate,
             dayValidityByDate = intakeSummary.dayValidityByDate,
             scaleVolatilityKg = scaleVolatilityKg,
             goalHistory = goalHistory,
             today = today,
             computeBmr = ::computeMifflinBmr,
+            warmStartSnapshot = warmStartSnapshot,
         )
 
+        val currentTrendWeightKg = if (kalmanResult.updatesCount >= 2 && validWeighIns.size >= 2) {
+            kalmanResult.finalWeightKg.coerceIn(30f, 300f)
+        } else {
+            trendWeightRef
+        }
         val estimatedTdee = kalmanResult.estimatedTdeeKcal
         val uncertaintyKcal = kalmanResult.uncertaintyKcal
         val tdeeDeltaFromPrior = estimatedTdee - priorTdee
@@ -100,7 +109,7 @@ open class AdaptiveMetabolismEngine @Inject constructor(
             dataQuality = intakeSummary.dataQuality,
             kalmanUpdatesCount = kalmanResult.updatesCount,
         )
-        val isCalibrated = kalmanResult.updatesCount >= 2 &&
+        val isCalibrated = kalmanResult.updatesCount >= 3 &&
             intakeSummary.dataQuality.level != DataQualityLevel.INSUFFICIENT
 
         val plateauAssessment = PlateauDiagnosticEvaluator.evaluate(
@@ -115,6 +124,7 @@ open class AdaptiveMetabolismEngine @Inject constructor(
             avgIntake28 = intakeSummary.avgIntake28,
             currentTrendWeightKg = currentTrendWeightKg,
             today = today,
+            goalHistory = goalHistory,
         )
 
         val calorieProposal = CalorieProposalAndProjectionPolicy.buildCalorieTargetProposal(
@@ -125,6 +135,8 @@ open class AdaptiveMetabolismEngine @Inject constructor(
             estimatedTdee = estimatedTdee,
             uncertaintyKcal = uncertaintyKcal,
             confidenceScore = confidenceScore,
+            isCalibrated = isCalibrated,
+            targetWeightKg = safeTargetWeight,
             dataQuality = intakeSummary.dataQuality,
             plateau = plateauAssessment,
             currentTrendWeightKg = currentTrendWeightKg,
@@ -137,6 +149,7 @@ open class AdaptiveMetabolismEngine @Inject constructor(
             profile = profile,
             avgIntake28 = intakeSummary.avgIntake28,
             avgIntake14 = intakeSummary.avgIntake14,
+            completeIntakeCount14 = intakeSummary.completeIntakeCount14,
             dataQuality = intakeSummary.dataQuality,
         )
         val (projectionCurve, targetEta) = CalorieProposalAndProjectionPolicy.projectDynamicWeight(
@@ -149,6 +162,29 @@ open class AdaptiveMetabolismEngine @Inject constructor(
             dataQuality = intakeSummary.dataQuality,
             today = today,
         )
+        val recentObservedPace = if (intakeSummary.completeIntakeCount14 >= 5 && intakeSummary.avgIntake14 != null) {
+            intakeSummary.avgIntake14
+        } else {
+            intakeSummary.avgIntake28
+        }
+        val paceProjectionCurve = if (
+            recentObservedPace != null &&
+            intakeSummary.dataQuality.level != DataQualityLevel.INSUFFICIENT &&
+            abs(recentObservedPace - profile.goals.calories) >= 80
+        ) {
+            CalorieProposalAndProjectionPolicy.projectDynamicWeight(
+                profile = profile,
+                targetWeightKg = safeTargetWeight,
+                startWeightKg = currentTrendWeightKg,
+                estimatedTdee = estimatedTdee,
+                uncertaintyKcal = uncertaintyKcal,
+                projectedIntakeKcal = recentObservedPace,
+                dataQuality = intakeSummary.dataQuality,
+                today = today,
+            ).first.toImmutableList()
+        } else {
+            persistentListOf()
+        }
 
         val plainSummary = CalorieProposalAndProjectionPolicy.buildPlainSummary(
             guardrailState = guardrailState,
@@ -187,6 +223,32 @@ open class AdaptiveMetabolismEngine @Inject constructor(
             plateauAssessment = plateauAssessment,
             calorieProposal = calorieProposal,
             plainSummary = plainSummary,
+            weekdayAvgIntakeKcal = intakeSummary.weekdayAvgIntakeKcal,
+            weekendAvgIntakeKcal = intakeSummary.weekendAvgIntakeKcal,
+            paceProjectionCurve = paceProjectionCurve,
+            warmStartStateJson = kalmanResult.finalStateJson,
+        )
+    }
+
+    /**
+     * Interactive "What-If" simulator projecting weight trajectory and ETA for any hypothetical daily intake.
+     */
+    fun simulateWhatIfProjection(
+        profile: UserProfile,
+        analysis: MetabolismAnalysisResult,
+        customDailyCalories: Int,
+        today: LocalDate = LocalDate.now(),
+    ): Pair<List<WeightProjectionPoint>, TargetEtaRange?> {
+        val safeCalories = customDailyCalories.coerceIn(1000, 6000)
+        return CalorieProposalAndProjectionPolicy.projectDynamicWeight(
+            profile = profile,
+            targetWeightKg = analysis.targetWeightKg,
+            startWeightKg = analysis.currentTrendWeightKg,
+            estimatedTdee = analysis.estimatedTdeeKcal,
+            uncertaintyKcal = analysis.uncertaintyKcal,
+            projectedIntakeKcal = safeCalories,
+            dataQuality = analysis.dataQuality,
+            today = today,
         )
     }
 

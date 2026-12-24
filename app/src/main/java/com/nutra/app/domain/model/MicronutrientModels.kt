@@ -19,6 +19,7 @@ enum class MicronutrientType(
     val trackInSupplements: Boolean = true,
     val minCustomGoal: Float,
     val maxCustomGoal: Float,
+    val maxSupplementDose: Float = maxCustomGoal * 2f,
 ) {
     FIBER(
         title = "Lif",
@@ -29,6 +30,7 @@ enum class MicronutrientType(
         trackInSupplements = false,
         minCustomGoal = 10f,
         maxCustomGoal = 80f,
+        maxSupplementDose = 80f,
     ),
     SODIUM(
         title = "Sodyum",
@@ -39,6 +41,7 @@ enum class MicronutrientType(
         trackInSupplements = false,
         minCustomGoal = 800f,
         maxCustomGoal = 5000f,
+        maxSupplementDose = 5000f,
     ),
     POTASSIUM(
         title = "Potasyum",
@@ -49,6 +52,7 @@ enum class MicronutrientType(
         trackInSupplements = true,
         minCustomGoal = 1000f,
         maxCustomGoal = 7000f,
+        maxSupplementDose = 4000f,
     ),
     CALCIUM(
         title = "Kalsiyum",
@@ -59,6 +63,7 @@ enum class MicronutrientType(
         trackInSupplements = true,
         minCustomGoal = 400f,
         maxCustomGoal = 2500f,
+        maxSupplementDose = 3000f,
     ),
     IRON(
         title = "Demir",
@@ -69,6 +74,7 @@ enum class MicronutrientType(
         trackInSupplements = true,
         minCustomGoal = 4f,
         maxCustomGoal = 45f,
+        maxSupplementDose = 200f,
     ),
     VITAMIN_C(
         title = "C Vitamini",
@@ -79,6 +85,7 @@ enum class MicronutrientType(
         trackInSupplements = true,
         minCustomGoal = 30f,
         maxCustomGoal = 2000f,
+        maxSupplementDose = 3000f,
     ),
     MAGNESIUM(
         title = "Magnezyum",
@@ -89,6 +96,7 @@ enum class MicronutrientType(
         trackInSupplements = true,
         minCustomGoal = 150f,
         maxCustomGoal = 900f,
+        maxSupplementDose = 1500f,
     ),
     ZINC(
         title = "Çinko",
@@ -99,6 +107,7 @@ enum class MicronutrientType(
         trackInSupplements = true,
         minCustomGoal = 4f,
         maxCustomGoal = 40f,
+        maxSupplementDose = 100f,
     ),
     VITAMIN_B12(
         title = "B12 Vitamini",
@@ -109,6 +118,7 @@ enum class MicronutrientType(
         trackInSupplements = true,
         minCustomGoal = 1f,
         maxCustomGoal = 50f,
+        maxSupplementDose = 5000f,
     ),
     VITAMIN_D(
         title = "D Vitamini",
@@ -119,6 +129,7 @@ enum class MicronutrientType(
         trackInSupplements = true,
         minCustomGoal = 200f,
         maxCustomGoal = 4000f,
+        maxSupplementDose = 50000f,
     ),
     SELENIUM(
         title = "Selenyum",
@@ -129,6 +140,18 @@ enum class MicronutrientType(
         trackInSupplements = true,
         minCustomGoal = 20f,
         maxCustomGoal = 400f,
+        maxSupplementDose = 600f,
+    ),
+    FOLATE(
+        title = "Folat (B9)",
+        shortTitle = "Folat",
+        unit = "mcg",
+        isUpperLimit = false,
+        trackInDiet = false,
+        trackInSupplements = true,
+        minCustomGoal = 100f,
+        maxCustomGoal = 1000f,
+        maxSupplementDose = 1000f,
     );
 
     companion object {
@@ -167,6 +190,7 @@ data class SupplementLogEntry(
     val supplementName: String,
     val nutrients: List<SupplementNutrientAmount>,
     val timestampMillis: Long = 0L,
+    val doseCount: Float = 1f,
 )
 
 @Immutable
@@ -174,4 +198,5 @@ data class DailySupplementChecklistItem(
     val definition: SupplementDefinition,
     val isTakenToday: Boolean,
     val logId: Long? = null,
+    val doseCount: Float = 1f,
 )

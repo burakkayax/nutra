@@ -89,6 +89,7 @@ class UserEatingProfileLearner @Inject constructor(
         var totalTrackedCal = 0.0
 
         val basketItemsByDateMeal = HashMap<String, MutableList<Long>>()
+        val basketDateByKey = HashMap<String, LocalDate>()
 
         val lambda = ln(2.0) / DECAY_HALF_LIFE_DAYS
         val yesterday = today.minusDays(1)
@@ -130,9 +131,10 @@ class UserEatingProfileLearner @Inject constructor(
 
             val basketKey = "${log.dateIso}|${log.mealType.name}"
             basketItemsByDateMeal.getOrPut(basketKey) { ArrayList(4) }.add(fid)
+            basketDateByKey.putIfAbsent(basketKey, d)
         }
 
-        // Incorporate explicit recommendation acceptance/pin feedback with logarithmic cap & 30-day recency decay
+        // Incorporate explicit recommendation acceptance/pin/dismiss feedback with logarithmic cap & 30-day recency decay
         val nowMillis = today.atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli() + 86_400_000L
         val feedbackLambda = ln(2.0) / 30.0
         for (cf in classifiedCatalog) {
@@ -151,6 +153,21 @@ class UserEatingProfileLearner @Inject constructor(
             }
             if (fb.status == FoodFeedbackStatus.PINNED) {
                 foodWeightedCounts[fid] = (foodWeightedCounts[fid] ?: 0.0) + 2.5
+                val pinMeals = cf.food.preferredMealTypes.ifEmpty { MealType.entries.toSet() }
+                for (meal in pinMeals) {
+                    val mMap = mealFoodWeightedCounts.getValue(meal)
+                    mMap[fid] = (mMap[fid] ?: 0.0) + 2.2
+                }
+            }
+            if (fb.dismissedCount > 0 && fb.status != FoodFeedbackStatus.PINNED) {
+                val penalty = (fb.dismissedCount.coerceAtMost(5)) * 0.35
+                foodWeightedCounts[fid] = ((foodWeightedCounts[fid] ?: 0.0) - penalty).coerceAtLeast(0.0)
+                for (meal in MealType.entries) {
+                    val mMap = mealFoodWeightedCounts.getValue(meal)
+                    if (mMap.containsKey(fid)) {
+                        mMap[fid] = ((mMap[fid] ?: 0.0) - penalty * 0.7).coerceAtLeast(0.0)
+                    }
+                }
             }
         }
 
@@ -173,7 +190,8 @@ class UserEatingProfileLearner @Inject constructor(
 
         val usualGrams = HashMap<Long, Float>(gramsHistoryByFoodId.size)
         for ((fid, list) in gramsHistoryByFoodId) {
-            if (list.isNotEmpty()) {
+            // Avoid anchoring on a single outlier meal during cold-start
+            if (list.size >= 2 || (maturity != HabitMaturity.NONE && list.isNotEmpty())) {
                 list.sort()
                 val mid = list.size / 2
                 usualGrams[fid] = if (list.size % 2 == 1) list[mid] else (list[mid - 1] + list[mid]) / 2f
@@ -206,45 +224,55 @@ class UserEatingProfileLearner @Inject constructor(
             mealShares[meal] = mealShares.getValue(meal) / shareSum
         }
 
-        // Build frequency-ranked global AND per-MealType co-occurrence adjacency maps (pairs consumed together >= 2 times)
-        val pairCounts = HashMap<Pair<Long, Long>, Int>()
-        val mealPairCounts = MealType.entries.associateWith { HashMap<Pair<Long, Long>, Int>() }
+        // Build recency-decayed global AND per-MealType co-occurrence adjacency maps
+        val pairWeights = HashMap<Pair<Long, Long>, Double>()
+        val pairRawCounts = HashMap<Pair<Long, Long>, Int>()
+        val mealPairWeights = MealType.entries.associateWith { HashMap<Pair<Long, Long>, Double>() }
+        val mealPairRawCounts = MealType.entries.associateWith { HashMap<Pair<Long, Long>, Int>() }
         for ((basketKey, basket) in basketItemsByDateMeal) {
             val unique = basket.distinct()
             if (unique.size < 2) continue
+            val bDate = basketDateByKey[basketKey] ?: today
+            val ageDays = ChronoUnit.DAYS.between(bDate, today).coerceAtLeast(0L).toDouble()
+            val decay = exp(-lambda * ageDays)
             val mealName = basketKey.substringAfter('|', "")
             val mealType = MealType.entries.firstOrNull { it.name == mealName }
-            val mealMap = mealType?.let { mealPairCounts.getValue(it) }
+            val mealWMap = mealType?.let { mealPairWeights.getValue(it) }
+            val mealCMap = mealType?.let { mealPairRawCounts.getValue(it) }
             for (i in unique.indices) {
                 for (j in i + 1 until unique.size) {
                     val a = minOf(unique[i], unique[j])
                     val b = maxOf(unique[i], unique[j])
                     val pair = a to b
-                    pairCounts[pair] = (pairCounts[pair] ?: 0) + 1
-                    if (mealMap != null) {
-                        mealMap[pair] = (mealMap[pair] ?: 0) + 1
+                    pairWeights[pair] = (pairWeights[pair] ?: 0.0) + decay
+                    pairRawCounts[pair] = (pairRawCounts[pair] ?: 0) + 1
+                    if (mealWMap != null && mealCMap != null) {
+                        mealWMap[pair] = (mealWMap[pair] ?: 0.0) + decay
+                        mealCMap[pair] = (mealCMap[pair] ?: 0) + 1
                     }
                 }
             }
         }
         val coOccurrence = HashMap<Long, MutableSet<Long>>()
-        for ((pair, count) in pairCounts.entries.sortedByDescending { it.value }) {
-            if (count >= 2) {
+        for ((pair, weight) in pairWeights.entries.sortedByDescending { it.value }) {
+            val rawCount = pairRawCounts[pair] ?: 0
+            if (weight >= 1.1 || rawCount >= 2) {
                 coOccurrence.getOrPut(pair.first) { LinkedHashSet() }.add(pair.second)
                 coOccurrence.getOrPut(pair.second) { LinkedHashSet() }.add(pair.first)
             }
         }
         val mealCoOccurrence = HashMap<MealType, Map<Long, List<Long>>>(4)
-        for ((mealType, counts) in mealPairCounts) {
-            val rankedNeighbors = HashMap<Long, MutableList<Pair<Long, Int>>>()
-            for ((pair, count) in counts) {
-                if (count >= 2) {
-                    rankedNeighbors.getOrPut(pair.first) { ArrayList() }.add(pair.second to count)
-                    rankedNeighbors.getOrPut(pair.second) { ArrayList() }.add(pair.first to count)
+        for ((mealType, weights) in mealPairWeights) {
+            val rawCounts = mealPairRawCounts.getValue(mealType)
+            val rankedNeighbors = HashMap<Long, MutableList<Pair<Long, Double>>>()
+            for ((pair, weight) in weights) {
+                if (weight >= 1.1 || (rawCounts[pair] ?: 0) >= 2) {
+                    rankedNeighbors.getOrPut(pair.first) { ArrayList() }.add(pair.second to weight)
+                    rankedNeighbors.getOrPut(pair.second) { ArrayList() }.add(pair.first to weight)
                 }
             }
             mealCoOccurrence[mealType] = rankedNeighbors.mapValues { (_, list) ->
-                list.sortedWith(compareByDescending<Pair<Long, Int>> { it.second }.thenBy { it.first })
+                list.sortedWith(compareByDescending<Pair<Long, Double>> { it.second }.thenBy { it.first })
                     .map { it.first }
             }
         }
@@ -310,9 +338,10 @@ class UserEatingProfileLearner @Inject constructor(
         for (supp in recentSupplementLogs) {
             val d = runCatching { LocalDate.parse(supp.dateIso) }.getOrNull() ?: continue
             if (!d.isBefore(windowStart) && !d.isAfter(today) && supp.dateIso in effectiveDates) {
+                val doseMult = if (supp.doseCount.isFinite()) supp.doseCount.coerceIn(0.25f, 10f).toDouble() else 1.0
                 for (n in supp.nutrients) {
                     if (n.amount.isFinite() && n.amount > 0f) {
-                        suppSumByType[n.type] = (suppSumByType[n.type] ?: 0.0) + n.amount
+                        suppSumByType[n.type] = (suppSumByType[n.type] ?: 0.0) + n.amount * doseMult
                     }
                 }
             }
@@ -347,7 +376,7 @@ class UserEatingProfileLearner @Inject constructor(
                     MicronutrientType.MAGNESIUM -> cf.food.magnesiumMgPer100g
                     MicronutrientType.ZINC -> cf.food.zincMgPer100g
                     MicronutrientType.VITAMIN_B12 -> cf.food.vitaminB12McgPer100g
-                    MicronutrientType.VITAMIN_D, MicronutrientType.SELENIUM -> null
+                    MicronutrientType.VITAMIN_D, MicronutrientType.SELENIUM, MicronutrientType.FOLATE -> null
                 }
                 if (per100 != null && per100.isFinite() && per100 >= 0f && log.totalGrams.isFinite() && log.totalGrams > 0f) {
                     knownSum += (per100 * log.totalGrams) / 100.0
@@ -375,7 +404,11 @@ class UserEatingProfileLearner @Inject constructor(
                     else -> NutrientSignalStatus.ADEQUATE
                 }
             } else {
-                val lowThreshold = if (type == MicronutrientType.FIBER) 0.78f else 0.65f
+                val lowThreshold = if (type == MicronutrientType.FIBER) {
+                    MicronutrientReferencePolicy.LOW_THRESHOLD_FIBER
+                } else {
+                    MicronutrientReferencePolicy.LOW_THRESHOLD_DEFAULT
+                }
                 when {
                     dailyAvg < ref * lowThreshold -> NutrientSignalStatus.LOW_RECORDED
                     else -> NutrientSignalStatus.ADEQUATE

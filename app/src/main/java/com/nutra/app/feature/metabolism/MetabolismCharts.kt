@@ -8,14 +8,20 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -41,11 +47,14 @@ import com.nutra.app.core.designsystem.NutraDot
 import com.nutra.app.core.designsystem.NutraTheme
 import com.nutra.app.core.designsystem.nutraChartScrub
 import com.nutra.app.domain.metabolism.MetabolismAnalysisResult
+import com.nutra.app.domain.metabolism.TargetEtaRange
 import com.nutra.app.domain.metabolism.TdeeHistoryPoint
 import com.nutra.app.domain.metabolism.WeightProjectionPoint
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
 import java.time.LocalDate
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.roundToInt
 
 internal fun metabolismChartIndexForX(
@@ -225,6 +234,14 @@ private fun TdeeHistoryChartCanvas(
 ) {
     val colors = NutraTheme.colors
     val padXPx = with(LocalDensity.current) { 10.dp.toPx() }
+    val epochDays = remember(history) {
+        history.mapIndexed { idx, pt ->
+            runCatching { LocalDate.parse(pt.dateIso).toEpochDay() }.getOrDefault(idx.toLong())
+        }
+    }
+    val minEpoch = epochDays.firstOrNull() ?: 0L
+    val epochSpan = ((epochDays.lastOrNull() ?: 0L) - minEpoch).coerceAtLeast(0L)
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -252,7 +269,18 @@ private fun TdeeHistoryChartCanvas(
             .nutraChartScrub(
                 scrubbedIndexState = scrubbedIndexState,
                 resolveIndex = { touchX, widthPx ->
-                    if (history.isEmpty()) null else metabolismChartIndexForX(touchX, widthPx, padXPx, history.size)
+                    if (history.isEmpty()) {
+                        null
+                    } else if (epochSpan == 0L) {
+                        metabolismChartIndexForX(touchX, widthPx, padXPx, history.size)
+                    } else {
+                        val usableW = (widthPx - padXPx * 2f).coerceAtLeast(1f)
+                        epochDays.indices.minByOrNull { i ->
+                            val frac = (epochDays[i] - minEpoch).toFloat() / epochSpan.toFloat()
+                            val px = padXPx + usableW * frac
+                            abs(px - touchX)
+                        }
+                    }
                 },
                 onScrub = onScrub,
             )
@@ -263,7 +291,11 @@ private fun TdeeHistoryChartCanvas(
                 val h = (size.height - padY * 2f).coerceAtLeast(1f)
                 val range = (maxY - minY).coerceAtLeast(200f)
 
-                fun xFor(i: Int): Float = padX + w * (i.toFloat() / (history.size - 1).coerceAtLeast(1))
+                fun xFor(i: Int): Float = if (epochSpan > 0L) {
+                    padX + w * ((epochDays[i] - minEpoch).toFloat() / epochSpan.toFloat())
+                } else {
+                    padX + w * (i.toFloat() / (history.size - 1).coerceAtLeast(1))
+                }
                 fun yFor(v: Float): Float = padY + h * (1f - ((v - minY) / range).coerceIn(0f, 1f))
 
                 val bandPath = Path().apply {
@@ -285,6 +317,13 @@ private fun TdeeHistoryChartCanvas(
                         if (i == 0) moveTo(x, y) else lineTo(x, y)
                     }
                 }
+                val priorPath = Path().apply {
+                    history.forEachIndexed { i, pt ->
+                        val x = xFor(i)
+                        val y = yFor(pt.priorTdeeKcal.toFloat())
+                        if (i == 0) moveTo(x, y) else lineTo(x, y)
+                    }
+                }
                 val intakePoints = history.mapIndexedNotNull { i, pt ->
                     pt.rollingIntakeAvgKcal?.let { Offset(xFor(i), yFor(it.toFloat())) }
                 }
@@ -293,22 +332,32 @@ private fun TdeeHistoryChartCanvas(
                         if (idx == 0) moveTo(offset.x, offset.y) else lineTo(offset.x, offset.y)
                     }
                 }
-                val priorY = yFor(history.last().priorTdeeKcal.toFloat())
                 val bandColor = colors.accent.copy(alpha = 0.14f)
                 val intakeLineColor = colors.ink.copy(alpha = 0.78f)
                 val lineStroke = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                 val intakeStroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                val priorStroke = Stroke(
+                    width = 1.dp.toPx(),
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round,
+                    pathEffect = NutraChartPrimitives.TargetDashEffect,
+                )
                 val dashStroke = 1.dp.toPx()
 
                 onDrawBehind {
                     drawPath(bandPath, color = bandColor)
-                    drawLine(
-                        color = colors.textTertiary.copy(alpha = 0.45f),
-                        start = Offset(padX, priorY),
-                        end = Offset(size.width - padX, priorY),
-                        strokeWidth = dashStroke,
-                        pathEffect = NutraChartPrimitives.TargetDashEffect,
-                    )
+                    if (history.size >= 2) {
+                        drawPath(priorPath, color = colors.textTertiary.copy(alpha = 0.45f), style = priorStroke)
+                    } else if (history.size == 1) {
+                        val priorY = yFor(history.last().priorTdeeKcal.toFloat())
+                        drawLine(
+                            color = colors.textTertiary.copy(alpha = 0.45f),
+                            start = Offset(padX, priorY),
+                            end = Offset(size.width - padX, priorY),
+                            strokeWidth = dashStroke,
+                            pathEffect = NutraChartPrimitives.TargetDashEffect,
+                        )
+                    }
                     drawPath(tdeePath, color = colors.accent, style = lineStroke)
                     if (intakePoints.size >= 2) {
                         drawPath(intakePath, color = intakeLineColor, style = intakeStroke)
@@ -339,9 +388,21 @@ private fun TdeeHistoryChartCanvas(
 @Composable
 internal fun DynamicWeightProjectionCard(
     analysis: MetabolismAnalysisResult,
+    onSimulateWhatIf: ((Int) -> Pair<ImmutableList<WeightProjectionPoint>, TargetEtaRange?>?)? = null,
 ) {
     val colors = NutraTheme.colors
-    val curve = analysis.projectionCurve
+    val baseCalories = analysis.activeDailyCalorieGoal.coerceIn(1200, 5000)
+    val sliderMin = max(1200, baseCalories - 600)
+    val sliderMax = (baseCalories + 600).coerceAtLeast(sliderMin + 200)
+    var whatIfCalories by remember(baseCalories) { mutableIntStateOf(baseCalories) }
+    val isWhatIfActive = onSimulateWhatIf != null && abs(whatIfCalories - baseCalories) >= 25
+    val simulatedPair = remember(isWhatIfActive, whatIfCalories, analysis.estimatedTdeeKcal, analysis.currentTrendWeightKg, analysis.targetWeightKg) {
+        if (isWhatIfActive) onSimulateWhatIf.invoke(whatIfCalories) else null
+    }
+    val curve = simulatedPair?.first ?: analysis.projectionCurve
+    val displayedEta = if (isWhatIfActive) simulatedPair?.second else analysis.targetEta
+    val paceCurve = if (isWhatIfActive) persistentListOf() else analysis.paceProjectionCurve
+
     val scrubbedIndexState = remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(curve.size) {
         val current = scrubbedIndexState.value
@@ -353,19 +414,23 @@ internal fun DynamicWeightProjectionCard(
     NutraCard(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         ProjectionChartHeader(
             analysis = analysis,
+            curve = curve,
+            isWhatIfActive = isWhatIfActive,
+            whatIfCalories = whatIfCalories,
             scrubbedIndexState = scrubbedIndexState,
             onReset = { scrubbedIndexState.value = null },
         )
 
         if (curve.size >= 2) {
             val targetWeight = analysis.targetWeightKg
-            val (minY, maxY) = remember(curve, targetWeight) {
+            val (minY, maxY) = remember(curve, paceCurve, targetWeight) {
                 val vals = buildList {
                     curve.forEach {
                         add(it.expectedKg)
                         add(it.optimisticKg)
                         add(it.conservativeKg)
                     }
+                    paceCurve.forEach { add(it.expectedKg) }
                     if (abs(targetWeight - curve.first().expectedKg) <= 20f) add(targetWeight)
                 }
                 val lo = (vals.minOrNull() ?: 60f)
@@ -376,6 +441,7 @@ internal fun DynamicWeightProjectionCard(
 
             ProjectionChartCanvas(
                 curve = curve,
+                paceCurve = paceCurve,
                 todayIso = analysis.analysisDateIso,
                 targetWeight = targetWeight,
                 minY = minY,
@@ -410,13 +476,66 @@ internal fun DynamicWeightProjectionCard(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                NutraChartLegendItem(color = colors.ink, text = "Beklenen seyir", isDot = true, textColor = colors.textSecondary)
+                NutraChartLegendItem(
+                    color = colors.ink,
+                    text = if (isWhatIfActive) "Simülasyon (${NutraFormatters.formatInt(whatIfCalories)} kcal)" else "Hedef / beklenen",
+                    isDot = true,
+                    textColor = colors.textSecondary,
+                )
+                if (paceCurve.size >= 2) {
+                    NutraChartLegendItem(
+                        color = colors.warning,
+                        text = "Son 14g tempo",
+                        isDot = true,
+                        textColor = colors.textSecondary,
+                    )
+                }
                 NutraChartLegendItem(color = colors.ink.copy(alpha = 0.25f), text = "Belirsizlik bandı", isDot = true, textColor = colors.textSecondary)
                 NutraChartLegendItem(color = colors.accent, text = "Hedef kilo", isDot = true, textColor = colors.textSecondary)
             }
         }
 
-        analysis.targetEta?.let { eta ->
+        if (onSimulateWhatIf != null && analysis.projectionCurve.size >= 2) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Ya böyle devam edersem? · ${NutraFormatters.formatInt(whatIfCalories)} kcal/gün",
+                        style = NutraTheme.typography.labelSmall,
+                        color = colors.textPrimary,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    )
+                    if (isWhatIfActive) {
+                        NutraButton(
+                            text = "Varsayılan",
+                            onClick = { whatIfCalories = baseCalories },
+                            style = NutraButtonStyle.Secondary,
+                            size = NutraButtonSize.Small,
+                        )
+                    }
+                }
+                Slider(
+                    value = whatIfCalories.toFloat(),
+                    onValueChange = { raw ->
+                        whatIfCalories = ((raw / 50f).roundToInt() * 50).coerceIn(sliderMin, sliderMax)
+                    },
+                    valueRange = sliderMin.toFloat()..sliderMax.toFloat(),
+                    colors = SliderDefaults.colors(
+                        thumbColor = colors.accent,
+                        activeTrackColor = colors.accent,
+                        inactiveTrackColor = colors.surfaceMuted,
+                    ),
+                )
+            }
+        }
+
+        displayedEta?.let { eta ->
             Text(
                 text = eta.summaryText,
                 style = NutraTheme.typography.bodySmall,
@@ -434,11 +553,13 @@ internal fun DynamicWeightProjectionCard(
 @Composable
 private fun ProjectionChartHeader(
     analysis: MetabolismAnalysisResult,
+    curve: ImmutableList<WeightProjectionPoint>,
+    isWhatIfActive: Boolean,
+    whatIfCalories: Int,
     scrubbedIndexState: State<Int?>,
     onReset: () -> Unit,
 ) {
     val colors = NutraTheme.colors
-    val curve = analysis.projectionCurve
     val scrubbedIndex = scrubbedIndexState.value
     val activePoint: WeightProjectionPoint? = scrubbedIndex?.let { curve.getOrNull(it) } ?: curve.lastOrNull()
     val referenceToday = remember(analysis.analysisDateIso) {
@@ -457,13 +578,16 @@ private fun ProjectionChartHeader(
                 color = colors.textPrimary,
             )
             Text(
-                text = if (scrubbedIndex != null && activePoint != null) {
-                    "${activePoint.weekOffset}. hafta (${NutraFormatters.formatShortDateWithYearIfNeeded(activePoint.dateIso, referenceToday)})"
-                } else {
-                    "Doğrusal olmayan dinamik seyir"
+                text = when {
+                    scrubbedIndex != null && activePoint != null ->
+                        "${activePoint.weekOffset}. hafta (${NutraFormatters.formatShortDateWithYearIfNeeded(activePoint.dateIso, referenceToday)})"
+                    isWhatIfActive ->
+                        "What-If senaryosu: ${NutraFormatters.formatInt(whatIfCalories)} kcal/gün"
+                    else ->
+                        "Doğrusal olmayan dinamik seyir"
                 },
                 style = NutraTheme.typography.caption,
-                color = if (scrubbedIndex != null) colors.onAccentSoft else colors.textSecondary,
+                color = if (scrubbedIndex != null || isWhatIfActive) colors.onAccentSoft else colors.textSecondary,
             )
             if (activePoint != null) {
                 val low = minOf(activePoint.optimisticKg, activePoint.conservativeKg)
@@ -490,6 +614,7 @@ private fun ProjectionChartHeader(
 @Composable
 private fun ProjectionChartCanvas(
     curve: ImmutableList<WeightProjectionPoint>,
+    paceCurve: ImmutableList<WeightProjectionPoint>,
     todayIso: String,
     targetWeight: Float,
     minY: Float,
@@ -559,14 +684,30 @@ private fun ProjectionChartCanvas(
                         if (i == 0) moveTo(xFor(i), yFor(pt.expectedKg)) else lineTo(xFor(i), yFor(pt.expectedKg))
                     }
                 }
+                val pacePath = if (paceCurve.size >= 2) {
+                    Path().apply {
+                        paceCurve.forEachIndexed { i, pt ->
+                            val x = padX + w * (i.toFloat() / (paceCurve.size - 1).coerceAtLeast(1))
+                            if (i == 0) moveTo(x, yFor(pt.expectedKg)) else lineTo(x, yFor(pt.expectedKg))
+                        }
+                    }
+                } else {
+                    null
+                }
                 val targetY = yFor(targetWeight)
                 val showTarget = targetWeight in minY..maxY
                 val projectionColor = colors.ink
+                val paceColor = colors.warning
                 val strokeStyle = Stroke(
                     width = 2.5.dp.toPx(),
                     cap = StrokeCap.Round,
                     join = StrokeJoin.Round,
                     pathEffect = NutraChartPrimitives.TargetDashEffect,
+                )
+                val paceStroke = Stroke(
+                    width = 2.dp.toPx(),
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round,
                 )
 
                 onDrawBehind {
@@ -579,6 +720,9 @@ private fun ProjectionChartCanvas(
                             strokeWidth = 1.2.dp.toPx(),
                             pathEffect = NutraChartPrimitives.TargetDashEffect,
                         )
+                    }
+                    pacePath?.let { p ->
+                        drawPath(p, color = paceColor, style = paceStroke)
                     }
                     drawPath(expectedPath, color = projectionColor, style = strokeStyle)
                     val idx = scrubbedIndexState.value

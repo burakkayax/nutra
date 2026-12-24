@@ -23,7 +23,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,6 +44,7 @@ import com.nutra.app.core.common.NutraFormatters
 import com.nutra.app.core.designsystem.NutraIconButton
 import com.nutra.app.core.designsystem.NutraIcons
 import com.nutra.app.core.designsystem.NutraLinearProgress
+import com.nutra.app.core.designsystem.NutraNumericInputDialog
 import com.nutra.app.core.designsystem.NutraTheme
 import com.nutra.app.core.designsystem.isCompactWidthOrLargeFont
 import kotlin.math.roundToInt
@@ -53,11 +56,14 @@ internal fun WaterTrackerCard(
     currentWaterMl: Int,
     targetWaterMl: Int,
     onAddWater: (Int) -> Unit,
+    lastWaterDeltaMl: Int? = null,
+    onUndoLastWater: () -> Unit = {},
 ) {
     val safeTarget = targetWaterMl.coerceAtLeast(1)
     val fraction = (currentWaterMl.toFloat() / safeTarget.toFloat()).coerceIn(0f, 1f)
     val targetPercent = ((currentWaterMl.toFloat() / safeTarget.toFloat()) * 100f).roundToInt()
     val isGoalReached = currentWaterMl >= safeTarget
+    var showCustomWaterDialog by remember { mutableStateOf(false) }
 
     NutraCard(
         modifier = Modifier.fillMaxWidth(),
@@ -147,6 +153,23 @@ internal fun WaterTrackerCard(
                         modifier = Modifier.weight(1f),
                     )
                 }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    WaterQuickPill(
+                        amountText = "Özel ml",
+                        onClick = { showCustomWaterDialog = true },
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (lastWaterDeltaMl != null) {
+                        WaterQuickPill(
+                            amountText = "Geri al",
+                            onClick = onUndoLastWater,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
             }
         } else {
             Row(
@@ -169,6 +192,11 @@ internal fun WaterTrackerCard(
                     onClick = { onAddWater(500) },
                     modifier = Modifier.weight(1f),
                 )
+                WaterQuickPill(
+                    amountText = "Özel",
+                    onClick = { showCustomWaterDialog = true },
+                    modifier = Modifier.weight(0.85f),
+                )
                 NutraIconButton(
                     icon = NutraIcons.Remove,
                     contentDescription = "200 ml azalt",
@@ -177,7 +205,33 @@ internal fun WaterTrackerCard(
                     enabled = currentWaterMl > 0,
                 )
             }
+            if (lastWaterDeltaMl != null) {
+                val sign = if (lastWaterDeltaMl > 0) "+" else ""
+                WaterQuickPill(
+                    amountText = "Geri al ($sign$lastWaterDeltaMl ml)",
+                    onClick = onUndoLastWater,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
+    }
+
+    if (showCustomWaterDialog) {
+        NutraNumericInputDialog(
+            title = "Özel su miktarı",
+            initialValue = "250",
+            unit = "ml",
+            rangeHint = "50 – 2.000 ml",
+            minValue = 50.0,
+            maxValue = 2000.0,
+            allowDecimal = false,
+            onDismiss = { showCustomWaterDialog = false },
+            onConfirm = { entered ->
+                val ml = entered.roundToInt().coerceIn(50, 2000)
+                onAddWater(ml)
+                showCustomWaterDialog = false
+            },
+        )
     }
 }
 

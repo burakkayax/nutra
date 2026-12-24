@@ -9,6 +9,13 @@ import com.nutra.app.domain.model.UserProfile
 import javax.inject.Inject
 import javax.inject.Singleton
 
+enum class BloodLabSeverity(val label: String) {
+    NORMAL("Normal"),
+    BORDERLINE("Sınırda"),
+    MODERATE("Belirgin"),
+    MARKED("Yüksek öncelikli"),
+}
+
 @Immutable
 data class BiomarkerReferenceRange(
     val minCanonical: Float,
@@ -30,7 +37,10 @@ class BloodLabReferencePolicy @Inject constructor() {
         age: Int,
     ): BiomarkerReferenceRange = when (type) {
         BiomarkerType.FERRITIN -> when {
+            age in 14..18 && sex == BiologicalSex.MALE -> BiomarkerReferenceRange(20f, 200f, false)
+            age in 14..18 -> BiomarkerReferenceRange(12f, 120f, false)
             sex == BiologicalSex.MALE -> BiomarkerReferenceRange(30f, 400f, false)
+            age > 70 -> BiomarkerReferenceRange(20f, 250f, false)
             age > 50 -> BiomarkerReferenceRange(15f, 200f, false)
             else -> BiomarkerReferenceRange(15f, 150f, false)
         }
@@ -51,7 +61,11 @@ class BloodLabReferencePolicy @Inject constructor() {
             BiomarkerReferenceRange(50f, 170f, false)
         }
 
-        BiomarkerType.CALCIUM -> BiomarkerReferenceRange(8.6f, 10.2f, false)
+        BiomarkerType.CALCIUM -> when {
+            age in 14..18 -> BiomarkerReferenceRange(8.8f, 10.6f, false)
+            age > 70 -> BiomarkerReferenceRange(8.4f, 10.2f, false)
+            else -> BiomarkerReferenceRange(8.6f, 10.2f, false)
+        }
 
         BiomarkerType.POTASSIUM -> BiomarkerReferenceRange(3.5f, 5.1f, false)
 
@@ -59,10 +73,13 @@ class BloodLabReferencePolicy @Inject constructor() {
 
         BiomarkerType.FOLATE -> BiomarkerReferenceRange(4.0f, 20.0f, false)
 
-        BiomarkerType.HEMOGLOBIN -> if (sex == BiologicalSex.MALE) {
-            BiomarkerReferenceRange(13.5f, 17.5f, false)
-        } else {
-            BiomarkerReferenceRange(12.0f, 15.5f, false)
+        BiomarkerType.HEMOGLOBIN -> when {
+            age in 14..18 && sex == BiologicalSex.MALE -> BiomarkerReferenceRange(13.0f, 17.0f, false)
+            age in 14..18 -> BiomarkerReferenceRange(11.8f, 15.2f, false)
+            age > 70 && sex == BiologicalSex.MALE -> BiomarkerReferenceRange(12.5f, 17.0f, false)
+            age > 70 -> BiomarkerReferenceRange(11.5f, 15.0f, false)
+            sex == BiologicalSex.MALE -> BiomarkerReferenceRange(13.5f, 17.5f, false)
+            else -> BiomarkerReferenceRange(12.0f, 15.5f, false)
         }
     }
 
@@ -73,20 +90,28 @@ class BloodLabReferencePolicy @Inject constructor() {
         customMaxCanonical: Float?,
     ): BiomarkerReferenceRange {
         val defaultRange = defaultRangeCanonical(type, profile.sex, profile.age)
-        val hasCustom = customMinCanonical != null &&
-            customMaxCanonical != null &&
-            customMinCanonical.isFinite() &&
-            customMaxCanonical.isFinite() &&
-            customMinCanonical >= 0f &&
-            customMaxCanonical > customMinCanonical
-        return if (hasCustom) {
-            BiomarkerReferenceRange(
-                minCanonical = customMinCanonical,
-                maxCanonical = customMaxCanonical,
-                isCustomLabRange = true,
-            )
-        } else {
-            defaultRange
+        val validMin = customMinCanonical?.takeIf { it.isFinite() && it >= 0f }
+        val validMax = customMaxCanonical?.takeIf { it.isFinite() && it > 0f }
+        return when {
+            validMin != null && validMax != null && validMax > validMin ->
+                BiomarkerReferenceRange(
+                    minCanonical = validMin,
+                    maxCanonical = validMax,
+                    isCustomLabRange = true,
+                )
+            validMin != null && validMin < defaultRange.maxCanonical ->
+                BiomarkerReferenceRange(
+                    minCanonical = validMin,
+                    maxCanonical = defaultRange.maxCanonical,
+                    isCustomLabRange = true,
+                )
+            validMax != null && validMax > defaultRange.minCanonical ->
+                BiomarkerReferenceRange(
+                    minCanonical = defaultRange.minCanonical,
+                    maxCanonical = validMax,
+                    isCustomLabRange = true,
+                )
+            else -> defaultRange
         }
     }
 
@@ -97,6 +122,25 @@ class BloodLabReferencePolicy @Inject constructor() {
         canonicalValue < range.minCanonical -> BloodLabStatus.BELOW_REF
         canonicalValue > range.maxCanonical -> BloodLabStatus.ABOVE_REF
         else -> BloodLabStatus.IN_REF
+    }
+
+    fun classifySeverity(
+        canonicalValue: Float,
+        range: BiomarkerReferenceRange,
+    ): BloodLabSeverity {
+        val span = (range.maxCanonical - range.minCanonical).coerceAtLeast(0.01f)
+        val relDeviation = when {
+            canonicalValue < range.minCanonical ->
+                (range.minCanonical - canonicalValue) / maxOf(range.minCanonical, span * 0.5f, 0.01f)
+            canonicalValue > range.maxCanonical ->
+                (canonicalValue - range.maxCanonical) / maxOf(range.maxCanonical, span * 0.5f, 0.01f)
+            else -> return BloodLabSeverity.NORMAL
+        }
+        return when {
+            relDeviation <= 0.15f -> BloodLabSeverity.BORDERLINE
+            relDeviation <= 0.35f -> BloodLabSeverity.MODERATE
+            else -> BloodLabSeverity.MARKED
+        }
     }
 
     /**

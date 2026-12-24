@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
@@ -19,9 +20,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
@@ -32,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,6 +66,7 @@ import com.nutra.app.core.designsystem.rememberHeaderCollapseFraction
 import com.nutra.app.domain.model.MicronutrientType
 import com.nutra.app.domain.model.SupplementDefinition
 import com.nutra.app.domain.model.SupplementNutrientAmount
+import com.nutra.app.domain.usecase.TurkishTextNormalizer
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.delay
 
@@ -166,13 +172,19 @@ fun SupplementManagerScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            val existingNames = remember(definitions) {
+                                definitions.map { TurkishTextNormalizer.normalize(it.name) }.toSet()
+                            }
                             QUICK_SUPPLEMENT_PRESETS.forEach { preset ->
+                                val alreadyExists = TurkishTextNormalizer.normalize(preset.name) in existingNames
                                 NutraChip(
                                     text = preset.label,
-                                    selected = false,
-                                    leadingIcon = Icons.Rounded.Add,
+                                    selected = alreadyExists,
+                                    leadingIcon = if (alreadyExists) Icons.Rounded.Check else Icons.Rounded.Add,
                                     onClick = {
-                                        onSaveDefinition(preset.name, preset.nutrients, null)
+                                        if (!alreadyExists) {
+                                            onSaveDefinition(preset.name, preset.nutrients, null)
+                                        }
                                     },
                                 )
                             }
@@ -329,12 +341,12 @@ private fun SupplementEditorDialog(
     onSave: (name: String, nutrients: List<SupplementNutrientAmount>) -> Unit,
 ) {
     val colors = NutraTheme.colors
-    var name by remember(initial) { mutableStateOf(initial?.name.orEmpty()) }
+    var name by rememberSaveable(initial?.id) { mutableStateOf(initial?.name.orEmpty()) }
     val rows = remember(initial) {
         mutableStateListOf<NutrientDraftRow>().apply {
             if (initial != null && initial.nutrients.isNotEmpty()) {
                 initial.nutrients.forEach { n ->
-                    add(NutrientDraftRow(n.type, NutraFormatters.formatMacroGrams(n.amount)))
+                    add(NutrientDraftRow(n.type, NutraFormatters.formatEditableNumber(n.amount, maxDecimals = 2)))
                 }
             } else {
                 add(NutrientDraftRow(MicronutrientType.MAGNESIUM, "200"))
@@ -342,15 +354,22 @@ private fun SupplementEditorDialog(
         }
     }
 
-    val parsedNutrients = rows.mapNotNull { row ->
-        val amt = NutraFormatters.parseLocalizedFloat(row.amountText)
-        if (amt != null && amt > 0f && amt <= row.type.maxCustomGoal * 10f) {
-            SupplementNutrientAmount(row.type, amt)
+    val rowValidationErrors = rows.map { row ->
+        val trimmed = row.amountText.trim()
+        if (trimmed.isEmpty()) {
+            true
         } else {
-            null
+            val amt = NutraFormatters.parseLocalizedFloat(trimmed)
+            amt == null || amt <= 0f || amt > row.type.maxSupplementDose
         }
     }
-    val canSave = name.trim().isNotBlank() && parsedNutrients.isNotEmpty()
+    val hasInvalidRow = rowValidationErrors.any { it }
+    val parsedNutrients = rows.mapIndexedNotNull { idx, row ->
+        if (rowValidationErrors[idx]) return@mapIndexedNotNull null
+        val amt = NutraFormatters.parseLocalizedFloat(row.amountText) ?: return@mapIndexedNotNull null
+        SupplementNutrientAmount(row.type, amt)
+    }
+    val canSave = name.trim().isNotBlank() && parsedNutrients.isNotEmpty() && !hasInvalidRow
     val usedTypes = rows.map { it.type }.toSet()
     val availableTypes = MicronutrientType.SUPPLEMENT_METRICS.filter { it !in usedTypes }
 
@@ -363,7 +382,12 @@ private fun SupplementEditorDialog(
         dismissText = "Vazgeç",
         onDismiss = onDismiss,
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(
+            modifier = Modifier
+                .heightIn(max = 420.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             NutraTextField(
                 value = name,
                 onValueChange = { name = it },
@@ -378,28 +402,46 @@ private fun SupplementEditorDialog(
             )
 
             rows.forEachIndexed { idx, row ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    NutraTextField(
-                        value = row.amountText,
-                        onValueChange = { next ->
-                            rows[idx] = row.copy(amountText = NutraFormatters.sanitizeNumericInput(next, allowDecimal = true))
-                        },
-                        label = row.type.title,
-                        suffix = row.type.unit,
-                        compact = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (rows.size > 1) {
-                        NutraIconButton(
-                            icon = Icons.Rounded.Close,
-                            contentDescription = "${row.type.title} kaldır",
-                            onClick = { rows.removeAt(idx) },
-                            size = 40.dp,
+                val isRowInvalid = row.amountText.isNotBlank() && rowValidationErrors[idx]
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        NutraTextField(
+                            value = row.amountText,
+                            onValueChange = { next ->
+                                rows[idx] = row.copy(amountText = NutraFormatters.sanitizeNumericInput(next, allowDecimal = true))
+                            },
+                            label = row.type.title,
+                            suffix = row.type.unit,
+                            compact = true,
+                            isError = isRowInvalid,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (rows.size > 1) {
+                            NutraIconButton(
+                                icon = Icons.Rounded.Close,
+                                contentDescription = "${row.type.title} kaldır",
+                                onClick = { rows.removeAt(idx) },
+                                size = 40.dp,
+                            )
+                        }
+                    }
+                    if (row.type == MicronutrientType.VITAMIN_D) {
+                        Text(
+                            text = "1 µg = 40 IU (örn. 25 µg = 1.000 IU)",
+                            style = NutraTheme.typography.caption,
+                            color = colors.textTertiary,
+                        )
+                    }
+                    if (isRowInvalid) {
+                        Text(
+                            text = "Geçerli aralık: 0 – ${NutraFormatters.formatNutrientAmount(row.type.maxSupplementDose, row.type.unit)}",
+                            style = NutraTheme.typography.caption,
+                            color = colors.dangerText,
                         )
                     }
                 }

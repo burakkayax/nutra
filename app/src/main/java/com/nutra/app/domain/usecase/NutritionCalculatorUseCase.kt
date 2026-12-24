@@ -70,12 +70,18 @@ class NutritionCalculatorUseCase @Inject constructor() {
         weightKg: Float,
         activityLevel: ActivityLevel,
         goalType: GoalType,
+        specialHealthGuardrail: Boolean = false,
     ): MacroGoals {
         val safeWeight = (if (weightKg.isFinite()) weightKg else 75f)
             .coerceIn(BodyMetricBounds.MIN_WEIGHT_KG, BodyMetricBounds.MAX_WEIGHT_KG)
         val safeAge = age.coerceIn(BodyMetricBounds.MIN_AGE, 100)
         val isAdolescent = safeAge < BodyMetricBounds.ADULT_MIN_AGE
-        val effectiveGoalType = if (isAdolescent) GoalType.MAINTAIN else goalType
+        val disableDeficit = isAdolescent || (specialHealthGuardrail && goalType == GoalType.LOSE_WEIGHT)
+        val effectiveGoalType = when {
+            isAdolescent -> GoalType.MAINTAIN
+            specialHealthGuardrail && goalType == GoalType.LOSE_WEIGHT -> GoalType.MAINTAIN
+            else -> goalType
+        }
 
         val bmr = computeMifflinBmr(
             sex = sex,
@@ -84,7 +90,7 @@ class NutritionCalculatorUseCase @Inject constructor() {
             weightKg = safeWeight,
         )
         val tdee = bmr * activityLevel.multiplier
-        val effectiveDelta = if (isAdolescent) 0 else effectiveGoalType.calorieDelta
+        val effectiveDelta = if (disableDeficit) 0 else effectiveGoalType.calorieDelta
         val rawCalories = (tdee + effectiveDelta).roundToInt()
 
         val clinicalMinCalories = when {

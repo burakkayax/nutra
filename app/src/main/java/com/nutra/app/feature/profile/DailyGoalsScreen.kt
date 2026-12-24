@@ -131,11 +131,13 @@ fun DailyGoalsScreen(
     }
 
     fun applyCalorieTarget(targetCalories: Int) {
+        if (profile.isAdolescentObservationMode) return
         val scaled = goalScaler.scaleForCalories(draftGoals, targetCalories)
         applyGoals(scaled, GoalChangeSource.MANUAL)
     }
 
     fun updateMacro(transform: (MacroGoals) -> MacroGoals) {
+        if (profile.isAdolescentObservationMode) return
         val recalculated = goalScaler.recalculateFromMacros(transform(draftGoals))
         applyGoals(recalculated, GoalChangeSource.MANUAL)
     }
@@ -159,6 +161,7 @@ fun DailyGoalsScreen(
                 weightKg = profile.currentWeightKg,
                 activityLevel = profile.activityLevel,
                 goalType = profile.goalType,
+                specialHealthGuardrail = profile.dietaryProfile.specialHealthGuardrail,
             )
             applyGoals(calculated, GoalChangeSource.FORMULA)
         }
@@ -268,7 +271,12 @@ fun DailyGoalsScreen(
                     if (adaptiveProposal != null && !profile.isAdolescentObservationMode) {
                         NutraButton(
                             text = "Adaptif öneriyi uygula (${NutraFormatters.formatInt(adaptiveProposal.proposedGoals.calories)} kcal)",
-                            onClick = { applyGoals(adaptiveProposal.proposedGoals, GoalChangeSource.ADAPTIVE_APPROVED) },
+                            onClick = {
+                                applyGoals(
+                                    adaptiveProposal.proposedGoals.copy(waterMl = draftGoals.waterMl),
+                                    GoalChangeSource.ADAPTIVE_APPROVED,
+                                )
+                            },
                             style = NutraButtonStyle.Secondary,
                             size = NutraButtonSize.Small,
                             hapticFeedback = HapticFeedbackType.Confirm,
@@ -290,46 +298,81 @@ fun DailyGoalsScreen(
                 )
 
                 NutraCard(contentPadding = PaddingValues(horizontal = NutraTheme.spacing.card, vertical = NutraTheme.spacing.lg)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        NutraMetricStepperRow(
-                            label = "Kalori",
-                            valueText = "${NutraFormatters.formatInt(draftGoals.calories)} kcal",
-                            accentColor = colors.accent,
-                            onDecrement = { applyCalorieTarget(draftGoals.calories - 50) },
-                            onIncrement = { applyCalorieTarget(draftGoals.calories + 50) },
-                            onValueClick = { activeGoalField = DailyGoalField.CALORIES },
-                            valueMinWidth = 104.dp,
-                        )
-                        NutraDivider()
-                        NutraMetricStepperRow(
-                            label = "Protein",
-                            valueText = "${draftGoals.proteinGrams} g",
-                            accentColor = colors.protein,
-                            onDecrement = { updateMacro { it.copy(proteinGrams = it.proteinGrams - 5) } },
-                            onIncrement = { updateMacro { it.copy(proteinGrams = it.proteinGrams + 5) } },
-                            onValueClick = { activeGoalField = DailyGoalField.PROTEIN },
-                            valueMinWidth = 104.dp,
-                        )
-                        NutraDivider()
-                        NutraMetricStepperRow(
-                            label = "Karbonhidrat",
-                            valueText = "${draftGoals.carbsGrams} g",
-                            accentColor = colors.carbs,
-                            onDecrement = { updateMacro { it.copy(carbsGrams = it.carbsGrams - 5) } },
-                            onIncrement = { updateMacro { it.copy(carbsGrams = it.carbsGrams + 5) } },
-                            onValueClick = { activeGoalField = DailyGoalField.CARBS },
-                            valueMinWidth = 104.dp,
-                        )
-                        NutraDivider()
-                        NutraMetricStepperRow(
-                            label = "Yağ",
-                            valueText = "${draftGoals.fatGrams} g",
-                            accentColor = colors.fat,
-                            onDecrement = { updateMacro { it.copy(fatGrams = it.fatGrams - 5) } },
-                            onIncrement = { updateMacro { it.copy(fatGrams = it.fatGrams + 5) } },
-                            onValueClick = { activeGoalField = DailyGoalField.FAT },
-                            valueMinWidth = 104.dp,
-                        )
+                    if (profile.isAdolescentObservationMode) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            listOf(
+                                Triple("Kalori (koruma)", "${NutraFormatters.formatInt(draftGoals.calories)} kcal", colors.accent),
+                                Triple("Protein", "${draftGoals.proteinGrams} g", colors.protein),
+                                Triple("Karbonhidrat", "${draftGoals.carbsGrams} g", colors.carbs),
+                                Triple("Yağ", "${draftGoals.fatGrams} g", colors.fat),
+                            ).forEachIndexed { idx, (label, valueText, dotColor) ->
+                                if (idx > 0) NutraDivider()
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = NutraTheme.typography.label,
+                                        color = colors.textPrimary,
+                                    )
+                                    Text(
+                                        text = valueText,
+                                        style = NutraTheme.typography.numberSmall,
+                                        color = dotColor,
+                                    )
+                                }
+                            }
+                            NutraDivider()
+                            Text(
+                                text = "18 yaş altında kalori ve makro hedefleri elle düşürülemez; yalnızca denge (koruma) referansı yenilenebilir.",
+                                style = NutraTheme.typography.caption,
+                                color = colors.textTertiary,
+                            )
+                        }
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            NutraMetricStepperRow(
+                                label = "Kalori",
+                                valueText = "${NutraFormatters.formatInt(draftGoals.calories)} kcal",
+                                accentColor = colors.accent,
+                                onDecrement = { applyCalorieTarget(draftGoals.calories - 50) },
+                                onIncrement = { applyCalorieTarget(draftGoals.calories + 50) },
+                                onValueClick = { activeGoalField = DailyGoalField.CALORIES },
+                                valueMinWidth = 104.dp,
+                            )
+                            NutraDivider()
+                            NutraMetricStepperRow(
+                                label = "Protein",
+                                valueText = "${draftGoals.proteinGrams} g",
+                                accentColor = colors.protein,
+                                onDecrement = { updateMacro { it.copy(proteinGrams = it.proteinGrams - 5) } },
+                                onIncrement = { updateMacro { it.copy(proteinGrams = it.proteinGrams + 5) } },
+                                onValueClick = { activeGoalField = DailyGoalField.PROTEIN },
+                                valueMinWidth = 104.dp,
+                            )
+                            NutraDivider()
+                            NutraMetricStepperRow(
+                                label = "Karbonhidrat",
+                                valueText = "${draftGoals.carbsGrams} g",
+                                accentColor = colors.carbs,
+                                onDecrement = { updateMacro { it.copy(carbsGrams = it.carbsGrams - 5) } },
+                                onIncrement = { updateMacro { it.copy(carbsGrams = it.carbsGrams + 5) } },
+                                onValueClick = { activeGoalField = DailyGoalField.CARBS },
+                                valueMinWidth = 104.dp,
+                            )
+                            NutraDivider()
+                            NutraMetricStepperRow(
+                                label = "Yağ",
+                                valueText = "${draftGoals.fatGrams} g",
+                                accentColor = colors.fat,
+                                onDecrement = { updateMacro { it.copy(fatGrams = it.fatGrams - 5) } },
+                                onIncrement = { updateMacro { it.copy(fatGrams = it.fatGrams + 5) } },
+                                onValueClick = { activeGoalField = DailyGoalField.FAT },
+                                valueMinWidth = 104.dp,
+                            )
+                        }
                     }
                 }
             }

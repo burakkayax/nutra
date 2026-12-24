@@ -13,19 +13,26 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.runtime.Composable
@@ -62,8 +69,13 @@ import com.nutra.app.core.datastore.ProfileStorageState
 import com.nutra.app.core.datastore.UserPreferencesDataStore
 import com.nutra.app.core.designsystem.InlinePredictiveBackHandler
 import com.nutra.app.core.designsystem.NutraButton
+import com.nutra.app.core.designsystem.NutraCard
+import com.nutra.app.core.designsystem.NutraContentMaxWidth
 import com.nutra.app.core.designsystem.NutraEmptyState
 import com.nutra.app.core.designsystem.NutraPredictiveBackOverlayHost
+import com.nutra.app.core.designsystem.NutraSkeletonBar
+import com.nutra.app.core.designsystem.NutraStickyScreenHeader
+import com.nutra.app.core.designsystem.NutraStickySubScreenHeaderTopReservedPadding
 import com.nutra.app.core.designsystem.NutraTheme
 import com.nutra.app.core.designsystem.PredictiveBackTransform
 import com.nutra.app.core.designsystem.predictiveBackBackground
@@ -71,6 +83,7 @@ import com.nutra.app.core.designsystem.predictiveBackForeground
 import com.nutra.app.core.designsystem.rememberDisplayCornerRadiusPx
 import com.nutra.app.core.designsystem.rememberInlinePredictiveBackState
 import com.nutra.app.core.designsystem.rememberPredictiveBackOverlayState
+import com.nutra.app.core.designsystem.rememberSkeletonPulseAlpha
 import com.nutra.app.core.designsystem.resolveIsDark
 import com.nutra.app.domain.model.ThemePreference
 import com.nutra.app.feature.analytics.AnalyticsFeedbackScope
@@ -368,8 +381,12 @@ fun NutraAppRoot(
             val isBaseInteractive = !hasActiveOverlay && !overlayBackState.isCommittingExit
             val isTabBackActive = tabBackState.isActive && !hasRenderedOverlay && activeTab != PrimaryDestination.DASHBOARD
 
+            val analyticsResumeViewModel: AnalyticsViewModel? = if (mountAnalytics) viewModel() else null
+
             LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+                dashboardViewModel.refreshToday()
                 intelligenceViewModel.refreshToday()
+                analyticsResumeViewModel?.refreshToday()
             }
 
             // Side-effect-only date sync so NutraAppRoot never recomposes on Dashboard date changes.
@@ -503,6 +520,15 @@ fun NutraAppRoot(
                                     onOpenIntelligenceStudio = { mealType ->
                                         intelligenceViewModel.openForMeal(mealType)
                                         activeOverlay = OverlayDestination.INTELLIGENCE_STUDIO
+                                    },
+                                    onRequestIntelligenceMealPage = intelligenceViewModel::requestDashboardMealPage,
+                                    onQuickLogIntelligenceRecommendation = { rec ->
+                                        intelligenceViewModel.logRecommendation(
+                                            recommendation = rec,
+                                            emitStudioFeedback = false,
+                                        ) { mealType, msg ->
+                                            dashboardViewModel.onIntelligenceMealLogged(mealType, msg, showBanner = true)
+                                        }
                                     },
                                     onOpenSupplementManager = {
                                         returnToOverlayAfterSupplements = null
@@ -664,7 +690,7 @@ fun NutraAppRoot(
                                     viewModel = intelligenceViewModel,
                                     onNavigateBack = { activeOverlay = null },
                                     onLoggedMeal = { mealType, msg ->
-                                        dashboardViewModel.onIntelligenceMealLogged(mealType, msg)
+                                        dashboardViewModel.onIntelligenceMealLogged(mealType, msg, showBanner = false)
                                     },
                                 )
                             }
@@ -689,6 +715,7 @@ fun NutraAppRoot(
                                                 scope = AnalyticsFeedbackScope.METABOLISM_DETAIL,
                                             )
                                         },
+                                        onSimulateWhatIf = analyticsViewModel::simulateWhatIfProjection,
                                         feedbackMessage = metabolismFeedback.first,
                                         feedbackEventId = metabolismFeedback.second,
                                         onClearFeedback = {
@@ -719,10 +746,11 @@ fun NutraAppRoot(
                                     latestWeightKg = latestWeight,
                                     goalType = analyticsState.profile.goalType,
                                     onNavigateBack = { activeOverlay = null },
-                                    onAddWeight = { weight ->
+                                    onAddWeight = { weight, dateIso ->
                                         analyticsViewModel.logNewWeight(
                                             weightKg = weight,
                                             scope = AnalyticsFeedbackScope.WEIGHT_HISTORY,
+                                            dateIso = dateIso,
                                         )
                                     },
                                     onEditWeightEntry = { entry, weight ->
@@ -778,10 +806,9 @@ fun NutraAppRoot(
                                         },
                                     )
                                 } else {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .background(colors.background),
+                                    SubScreenLoadingSkeleton(
+                                        title = "Mikro besinler",
+                                        onNavigateBack = { activeOverlay = null },
                                     )
                                 }
                             }
@@ -826,14 +853,24 @@ fun NutraAppRoot(
                                     openBatchSheetInitially = openBloodLabBatchSheetOnEntry,
                                     onSelectRange = analyticsViewModel::selectBloodLabRange,
                                     onSelectBiomarker = analyticsViewModel::selectBiomarker,
-                                    onSaveSession = { dateIso, labName, note, entries, existing ->
+                                    onSaveSession = { dateIso, labName, note, entries, existing, fastingState ->
                                         openBloodLabBatchSheetOnEntry = false
-                                        analyticsViewModel.saveBloodLabSession(dateIso, labName, note, entries, existing)
+                                        analyticsViewModel.saveBloodLabSession(
+                                            dateIso = dateIso,
+                                            labName = labName,
+                                            note = note,
+                                            entries = entries,
+                                            existing = existing,
+                                            fastingState = fastingState,
+                                        )
                                     },
                                     onDeleteSession = analyticsViewModel::deleteBloodLabSession,
                                     onNavigateBack = {
                                         openBloodLabBatchSheetOnEntry = false
                                         activeOverlay = null
+                                    },
+                                    onBatchSheetDismissed = {
+                                        openBloodLabBatchSheetOnEntry = false
                                     },
                                     feedbackMessage = labFeedback.first,
                                     feedbackEventId = labFeedback.second,
@@ -850,10 +887,9 @@ fun NutraAppRoot(
                                 val profileViewModel: ProfileViewModel = viewModel()
                                 val profileState by profileViewModel.uiState.collectAsStateWithLifecycle()
                                 if (profileState.isLoading) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .background(colors.background),
+                                    SubScreenLoadingSkeleton(
+                                        title = "Vücut bilgileri",
+                                        onNavigateBack = { activeOverlay = null },
                                     )
                                 } else {
                                     EditBodyProfileScreen(
@@ -879,10 +915,9 @@ fun NutraAppRoot(
                                 val profileViewModel: ProfileViewModel = viewModel()
                                 val profileState by profileViewModel.uiState.collectAsStateWithLifecycle()
                                 if (profileState.isLoading) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .background(colors.background),
+                                    SubScreenLoadingSkeleton(
+                                        title = "Günlük hedefler",
+                                        onNavigateBack = { activeOverlay = null },
                                     )
                                 } else {
                                     val analyticsViewModel: AnalyticsViewModel = viewModel()
@@ -910,10 +945,9 @@ fun NutraAppRoot(
                                 val profileViewModel: ProfileViewModel = viewModel()
                                 val profileState by profileViewModel.uiState.collectAsStateWithLifecycle()
                                 if (profileState.isLoading) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .background(colors.background),
+                                    SubScreenLoadingSkeleton(
+                                        title = "Beslenme tercihleri",
+                                        onNavigateBack = { activeOverlay = null },
                                     )
                                 } else {
                                     val dietaryFeedback = profileState.feedback
@@ -937,10 +971,9 @@ fun NutraAppRoot(
                                 val profileViewModel: ProfileViewModel = viewModel()
                                 val profileState by profileViewModel.uiState.collectAsStateWithLifecycle()
                                 if (profileState.isLoading) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .background(colors.background),
+                                    SubScreenLoadingSkeleton(
+                                        title = "Su hatırlatıcıları",
+                                        onNavigateBack = { activeOverlay = null },
                                     )
                                 } else {
                                     WaterReminderScreen(
@@ -958,5 +991,51 @@ fun NutraAppRoot(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SubScreenLoadingSkeleton(
+    title: String,
+    onNavigateBack: () -> Unit,
+) {
+    val colors = NutraTheme.colors
+    val collapseState = remember { mutableFloatStateOf(0f) }
+    val pulseAlpha = rememberSkeletonPulseAlpha("subScreenLoadingPulse")
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.background),
+    ) {
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .widthIn(max = NutraContentMaxWidth)
+                .fillMaxSize()
+                .navigationBarsPadding()
+                .padding(
+                    start = NutraTheme.spacing.screen,
+                    end = NutraTheme.spacing.screen,
+                    top = statusBarTop + NutraStickySubScreenHeaderTopReservedPadding + 8.dp,
+                    bottom = 24.dp,
+                ),
+            verticalArrangement = Arrangement.spacedBy(NutraTheme.spacing.lg),
+        ) {
+            repeat(3) {
+                NutraCard(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    NutraSkeletonBar(pulseAlpha, Modifier.fillMaxWidth(0.45f).height(14.dp))
+                    NutraSkeletonBar(pulseAlpha, Modifier.fillMaxWidth().height(42.dp), shape = NutraTheme.shapes.sm)
+                }
+            }
+        }
+        NutraStickyScreenHeader(
+            title = title,
+            eyebrow = "Yükleniyor...",
+            collapseFractionState = collapseState,
+            onNavigateBack = onNavigateBack,
+            modifier = Modifier.align(Alignment.TopCenter),
+        )
     }
 }

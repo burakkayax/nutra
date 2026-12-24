@@ -59,7 +59,6 @@ open class WaterReminderScheduler @Inject constructor(
     }
 
     fun hasNotificationPermission(): Boolean {
-        ensureNotificationChannel()
         val granted = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.POST_NOTIFICATIONS,
@@ -73,7 +72,6 @@ open class WaterReminderScheduler @Inject constructor(
     }
 
     fun isChannelMuted(): Boolean {
-        ensureNotificationChannel()
         val postGranted = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.POST_NOTIFICATIONS,
@@ -137,12 +135,12 @@ open class WaterReminderScheduler @Inject constructor(
     }
 
     open fun sync(settings: WaterReminderSettings, minLeadSeconds: Long = 5L) {
-        ensureNotificationChannel()
         val safe = WaterReminderScheduleCalculator.sanitize(settings)
-        if (!safe.enabled) {
+        if (!safe.enabled || !hasNotificationPermission()) {
             cancel()
             return
         }
+        ensureNotificationChannel()
 
         val triggerAtMillis = computeNextTriggerEpochMillis(
             now = ZonedDateTime.now(ZoneId.systemDefault()),
@@ -153,6 +151,34 @@ open class WaterReminderScheduler @Inject constructor(
             return
         }
 
+        scheduleTriggerAt(triggerAtMillis)
+    }
+
+    open fun syncForTomorrow(settings: WaterReminderSettings) {
+        val safe = WaterReminderScheduleCalculator.sanitize(settings)
+        if (!safe.enabled || !hasNotificationPermission()) {
+            cancel()
+            return
+        }
+        ensureNotificationChannel()
+
+        val now = ZonedDateTime.now(ZoneId.systemDefault())
+        val nextDayLocal = WaterReminderScheduleCalculator.computeNextDayStartDateTime(
+            now = now.toLocalDateTime(),
+            settings = safe,
+        ) ?: run {
+            cancel()
+            return
+        }
+        val minTargetMillis = now.toInstant().toEpochMilli() + 60_000L
+        var candidate = nextDayLocal.atZone(now.zone)
+        if (candidate.toInstant().toEpochMilli() < minTargetMillis) {
+            candidate = candidate.withLaterOffsetAtOverlap()
+        }
+        scheduleTriggerAt(maxOf(candidate.toInstant().toEpochMilli(), minTargetMillis))
+    }
+
+    private fun scheduleTriggerAt(triggerAtMillis: Long) {
         val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return
         val pendingIntent = buildTriggerPendingIntent()
         alarmManager.cancel(pendingIntent)

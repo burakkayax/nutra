@@ -29,8 +29,12 @@ internal object WeightSignalProcessor {
     const val WEIGHT_SMOOTHING_TAU_DAYS = 7.0
     private const val OUTLIER_JUMP_KG = 4.0f
 
-    fun timeAwareAlpha(dtDays: Double, tauDays: Double = WEIGHT_SMOOTHING_TAU_DAYS): Double =
-        (1.0 - exp(-dtDays.coerceAtLeast(1.0) / tauDays)).coerceIn(0.14, 0.72)
+    fun timeAwareAlpha(dtDays: Double, tauDays: Double = WEIGHT_SMOOTHING_TAU_DAYS): Double {
+        val safeDt = dtDays.coerceAtLeast(1.0)
+        val raw = 1.0 - exp(-safeDt / tauDays)
+        val maxAlpha = if (safeDt > 14.0) 0.98 else 0.86
+        return raw.coerceIn(0.14, maxAlpha)
+    }
 
     fun cleanDailyWeights(entries: List<WeightEntry>, today: LocalDate): List<CleanedWeightEntry> {
         if (entries.isEmpty()) return emptyList()

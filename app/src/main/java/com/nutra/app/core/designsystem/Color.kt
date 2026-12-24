@@ -92,7 +92,7 @@ val LightNutraColors = NutraColors(
     protein = Color(0xFFD94440),
     carbs = Color(0xFFC47A12),
     fat = Color(0xFF4F60D9),
-    water = Color(0xFF197CD2),
+    water = Color(0xFF156EC0),
 
     warning = Color(0xFFCC6614),
     warningText = Color(0xFF9A4600),

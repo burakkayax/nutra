@@ -3,6 +3,7 @@ package com.nutra.app.domain.metabolism
 import androidx.compose.runtime.Immutable
 import com.nutra.app.domain.model.MacroGoals
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
 
 enum class DayIntakeValidity {
     COMPLETE,
@@ -20,6 +21,7 @@ data class DailyIntakeObservation(
     val fatGrams: Float,
     val mealTypeCount: Int,
     val itemCount: Int,
+    val sodiumMg: Float = 0f,
 )
 
 enum class DataQualityLevel(val title: String) {
@@ -99,6 +101,7 @@ data class PlateauAssessment(
     val explanation: String,
     val factors: ImmutableList<PlateauFactor>,
     val recommendsWaiting: Boolean,
+    val actionSuggestion: String? = null,
 )
 
 enum class MetabolismGuardrailState {
@@ -146,4 +149,8 @@ data class MetabolismAnalysisResult(
     val plateauAssessment: PlateauAssessment,
     val calorieProposal: CalorieTargetProposal?,
     val plainSummary: String,
+    val weekdayAvgIntakeKcal: Int? = null,
+    val weekendAvgIntakeKcal: Int? = null,
+    val paceProjectionCurve: ImmutableList<WeightProjectionPoint> = persistentListOf(),
+    val warmStartStateJson: String? = null,
 )

@@ -154,12 +154,14 @@ class Phase3PerformanceRegressionTest {
                 maxResults: Int,
                 precomputedEatingProfile: UserEatingProfile?,
                 recentSupplementLogs: List<com.nutra.app.domain.model.SupplementLogEntry>,
+                bloodLabFocusHints: Map<com.nutra.app.domain.model.MicronutrientType, com.nutra.app.domain.micronutrient.MicronutrientFocusHint>,
+                bloodLabAboveRefNutrients: Set<com.nutra.app.domain.model.MicronutrientType>,
             ): IntelligenceReport {
                 invokeCounter.incrementAndGet()
                 return super.generateRecommendations(
                     profile, dailySummary, mealType, catalogFoods, historicalLogs,
                     feedbackRecords, today, variationSeed, maxResults, precomputedEatingProfile,
-                    recentSupplementLogs,
+                    recentSupplementLogs, bloodLabFocusHints, bloodLabAboveRefNutrients,
                 )
             }
         }

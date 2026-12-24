@@ -573,7 +573,7 @@ private fun EditMicronutrientGoalDialog(
 ) {
     val colors = NutraTheme.colors
     var inputText by remember(item.type) {
-        mutableStateOf(NutraFormatters.formatMacroGrams(item.target.effectiveTarget))
+        mutableStateOf(NutraFormatters.formatEditableNumber(item.target.effectiveTarget, maxDecimals = 1))
     }
     val parsed = NutraFormatters.parseLocalizedFloat(inputText)
     val isValid = parsed != null && parsed in item.type.minCustomGoal..item.type.maxCustomGoal

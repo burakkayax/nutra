@@ -73,8 +73,18 @@ private data class SeedCatalogRecord(
 object TurkishFoodSeedCatalog {
 
     const val CATALOG_ASSET_NAME: String = "turkish_food_catalog.json"
-    const val EXPECTED_CATALOG_SIZE: Int = 621
-    const val CURRENT_CATALOG_VERSION: Int = 4
+    const val EXPECTED_CATALOG_SIZE: Int = 632
+    const val CURRENT_CATALOG_VERSION: Int = 5
+
+    /**
+     * Maps duplicate catalog codes removed in v5 to the surviving canonical code so existing
+     * meal logs, favorites, and feedback rows migrate seamlessly without orphans.
+     */
+    val DEPRECATED_CODE_REDIRECTS: Map<String, String> = mapOf(
+        "TR0965" to "TR0210",
+        "TR0863" to "TR0456",
+        "TR0855" to "TR0637",
+    )
 
     private val catalogJson = Json {
         ignoreUnknownKeys = true
@@ -107,8 +117,8 @@ object TurkishFoodSeedCatalog {
         "izgara tavuk gogsu" to "TR0186",
         "izgara kofte" to "TR0582",
         "izgara somon fileto" to "TR0183",
-        "dana bonfile antrikot izgara" to "TR0828",
-        "ton baligi suda suzulmus" to "TR0001",
+        "dana bonfile antrikot izgara" to "TR0168",
+        "ton baligi suda suzulmus" to "TR0189",
         "bulgur pilavi" to "TR0562",
         "tereyagli pirinc pilavi" to "TR0619",
         "etli kuru fasulye" to "TR0593",
@@ -170,11 +180,15 @@ object TurkishFoodSeedCatalog {
     }
 
     private fun buildNormalizedSearch(dto: SeedFoodDto): String {
-        val searchParts = buildString(128) {
+        val searchParts = buildString(192) {
             append(dto.name)
             if (!dto.brand.isNullOrBlank()) {
                 append(' ')
                 append(dto.brand)
+            }
+            if (dto.subtitle.isNotBlank()) {
+                append(' ')
+                append(dto.subtitle)
             }
             if (dto.searchKeywords.isNotBlank()) {
                 append(' ')
@@ -183,6 +197,10 @@ object TurkishFoodSeedCatalog {
             if (dto.code.isNotBlank()) {
                 append(' ')
                 append(dto.code)
+            }
+            if (!dto.barcode.isNullOrBlank()) {
+                append(' ')
+                append(dto.barcode)
             }
         }
         return TurkishTextNormalizer.normalize(searchParts)

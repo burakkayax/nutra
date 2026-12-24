@@ -61,6 +61,9 @@ import com.nutra.app.core.designsystem.rememberSkeletonPulseAlpha
 import com.nutra.app.domain.metabolism.CalorieTargetProposal
 import com.nutra.app.domain.metabolism.MetabolismAnalysisResult
 import com.nutra.app.domain.metabolism.MetabolismGuardrailState
+import com.nutra.app.domain.metabolism.TargetEtaRange
+import com.nutra.app.domain.metabolism.WeightProjectionPoint
+import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
@@ -220,6 +223,7 @@ fun MetabolismDetailScreen(
     onNavigateBack: () -> Unit,
     onApproveProposal: (CalorieTargetProposal) -> Unit,
     onDismissProposal: () -> Unit,
+    onSimulateWhatIf: ((Int) -> Pair<ImmutableList<WeightProjectionPoint>, TargetEtaRange?>?)? = null,
     feedbackMessage: String? = null,
     feedbackEventId: Long = 0L,
     onClearFeedback: () -> Unit = {},
@@ -467,6 +471,7 @@ fun MetabolismDetailScreen(
                 item(key = "weight_projection_chart", contentType = "projection_chart") {
                     DynamicWeightProjectionCard(
                         analysis = analysis,
+                        onSimulateWhatIf = onSimulateWhatIf,
                     )
                 }
 
@@ -501,6 +506,18 @@ fun MetabolismDetailScreen(
                             style = NutraTheme.typography.bodySmall,
                             color = colors.textSecondary,
                         )
+                        analysis.plateauAssessment.actionSuggestion?.let { suggestion ->
+                            Text(
+                                text = suggestion,
+                                style = NutraTheme.typography.caption,
+                                color = colors.textPrimary,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(NutraTheme.shapes.sm)
+                                    .background(colors.surfaceMuted)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                            )
+                        }
                         if (analysis.plateauAssessment.isStalled && analysis.plateauAssessment.factors.isNotEmpty()) {
                             NutraDivider()
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -564,6 +581,27 @@ fun MetabolismDetailScreen(
                             CompactStatColumn("Tam gün (28g)", "${dq.completeIntakeDaysLast28} gün", Modifier.weight(1f))
                             CompactStatColumn("Tartı / hafta", "${NutraFormatters.formatKg(dq.weighInsPerWeek)}x", Modifier.weight(1f))
                             CompactStatColumn("Oynaklık", "±${NutraFormatters.formatKg(analysis.scaleVolatilityKg)} kg", Modifier.weight(1f))
+                        }
+                        if (analysis.weekdayAvgIntakeKcal != null && analysis.weekendAvgIntakeKcal != null) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(NutraTheme.shapes.sm)
+                                    .background(colors.surfaceMuted)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                CompactStatColumn(
+                                    "Hafta içi ort.",
+                                    "${NutraFormatters.formatInt(analysis.weekdayAvgIntakeKcal)} kcal",
+                                    Modifier.weight(1f),
+                                )
+                                CompactStatColumn(
+                                    "Hafta sonu ort.",
+                                    "${NutraFormatters.formatInt(analysis.weekendAvgIntakeKcal)} kcal",
+                                    Modifier.weight(1f),
+                                )
+                            }
                         }
                         dq.improvementTip?.let { tip ->
                             Text(

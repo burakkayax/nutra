@@ -37,6 +37,11 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
@@ -64,6 +69,7 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.flow.StateFlow
 
 private val CalorieValueProvider: (DailyAnalyticsPoint) -> Int = { it.calories }
+private val CalorieTargetProvider: (DailyAnalyticsPoint) -> Int = { it.targetCalories }
 private val WaterValueProvider: (DailyAnalyticsPoint) -> Int = { it.waterMl }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -133,6 +139,7 @@ internal fun HapticScrubbingCalorieChartCard(
             todayIso = todayIso,
             scrubbedIndexState = scrubbedIndexState,
             valueProvider = CalorieValueProvider,
+            pointTargetProvider = CalorieTargetProvider,
             targetValue = targetCalories,
             targetLineLabel = "${NutraFormatters.formatInt(targetCalories)} kcal",
             maxChartValue = maxChartCalories,
@@ -400,6 +407,7 @@ private fun HapticScrubbingBarChart(
     maxChartValue: Float,
     barColorProvider: (DailyAnalyticsPoint) -> Color,
     isOverGoalProvider: (DailyAnalyticsPoint) -> Boolean = { false },
+    pointTargetProvider: ((DailyAnalyticsPoint) -> Int)? = null,
     selectedRange: AnalyticsRangeOption,
     lastAnimatedRange: AnalyticsRangeOption?,
     onRevealRangeAnimated: (AnalyticsRangeOption) -> Unit,
@@ -456,6 +464,7 @@ private fun HapticScrubbingBarChart(
             barGrowthState = barGrowth.asState(),
             valueProvider = valueProvider,
             targetValue = targetValue,
+            pointTargetProvider = pointTargetProvider,
             targetLineLabel = targetLineLabel,
             maxChartValue = maxChartValue,
             barColorProvider = barColorProvider,
@@ -486,6 +495,7 @@ private fun BarChartXAxis(
 ) {
     val colors = NutraTheme.colors
     val reducedMotion = NutraTheme.reducedMotion
+    val fontScale = LocalDensity.current.fontScale
     val scrubbedIndex = scrubbedIndexState.value
     val activePoint = scrubbedIndex?.let { points.getOrNull(it) }
 
@@ -509,11 +519,16 @@ private fun BarChartXAxis(
             ) {
                 points.forEachIndexed { index, pt ->
                     val isActive = scrubbedIndex == index
+                    val rawLabel = NutraFormatters.formatShortWeekday(pt.dateIso)
+                    val displayLabel = if (fontScale >= 1.4f) rawLabel.take(2) else rawLabel
                     Text(
-                        text = NutraFormatters.formatShortWeekday(pt.dateIso),
+                        text = displayLabel,
                         style = if (isActive) NutraTheme.typography.labelSmall else NutraTheme.typography.caption,
                         color = if (isActive) colors.textPrimary else colors.textTertiary,
                         textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -531,6 +546,9 @@ private fun BarChartXAxis(
                     text = NutraFormatters.formatShortDate(points.firstOrNull()?.dateIso, todayIso),
                     style = if (isFirstScrubbed) NutraTheme.typography.labelSmall else NutraTheme.typography.caption,
                     color = if (isFirstScrubbed) colors.textPrimary else colors.textTertiary,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.align(Alignment.CenterStart),
                 )
                 if (showCenterScrubbed) {
@@ -538,13 +556,19 @@ private fun BarChartXAxis(
                         text = NutraFormatters.formatShortDate(activePoint.dateIso, todayIso),
                         style = NutraTheme.typography.labelSmall,
                         color = colors.textPrimary,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.align(Alignment.Center),
                     )
-                } else if (scrubbedIndex == null) {
+                } else if (scrubbedIndex == null && fontScale < 1.35f) {
                     Text(
                         text = targetSummaryText,
                         style = NutraTheme.typography.caption,
                         color = colors.textTertiary,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.align(Alignment.Center),
                     )
                 }
@@ -552,6 +576,9 @@ private fun BarChartXAxis(
                     text = NutraFormatters.formatShortDate(points.lastOrNull()?.dateIso, todayIso),
                     style = if (isLastScrubbed) NutraTheme.typography.labelSmall else NutraTheme.typography.caption,
                     color = if (isLastScrubbed) colors.textPrimary else colors.textTertiary,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.align(Alignment.CenterEnd),
                 )
             }
@@ -576,6 +603,7 @@ private fun BarChartCanvas(
     selectedRange: AnalyticsRangeOption,
     colors: NutraColors,
     onScrub: (Int?) -> Unit,
+    pointTargetProvider: ((DailyAnalyticsPoint) -> Int)? = null,
 ) {
     val subtleTertiary = remember(colors.textTertiary) { colors.textTertiary.copy(alpha = 0.45f) }
     val textMeasurer = rememberTextMeasurer()
@@ -599,10 +627,38 @@ private fun BarChartCanvas(
             )
             .drawWithCache {
                 val count = points.size
-                val targetY = size.height * (1f - (targetValue / maxChartValue).coerceIn(0f, 1f))
+                val slotWidth = if (count > 0) size.width / count.toFloat() else 0f
                 val strokePx = 1.dp.toPx()
                 val minStubHeight = 6.dp.toPx()
-                val slotWidth = if (count > 0) size.width / count.toFloat() else 0f
+                val hasVaryingTargets = pointTargetProvider != null && count > 1 && run {
+                    val firstT = pointTargetProvider(points[0])
+                    points.any { pointTargetProvider(it) != firstT }
+                }
+                val lastTargetVal = if (hasVaryingTargets) {
+                    pointTargetProvider(points.last())
+                } else {
+                    targetValue
+                }
+                val targetY = size.height * (1f - (lastTargetVal / maxChartValue).coerceIn(0f, 1f))
+                val steppedTargetPath = if (hasVaryingTargets) {
+                    Path().apply {
+                        for (i in 0 until count) {
+                            val y = size.height * (1f - (pointTargetProvider(points[i]) / maxChartValue).coerceIn(0f, 1f))
+                            val xStart = i * slotWidth
+                            val xEnd = (i + 1) * slotWidth
+                            if (i == 0) moveTo(xStart, y) else lineTo(xStart, y)
+                            lineTo(xEnd, y)
+                        }
+                    }
+                } else {
+                    null
+                }
+                val steppedStroke = Stroke(
+                    width = strokePx,
+                    cap = StrokeCap.Butt,
+                    join = StrokeJoin.Miter,
+                    pathEffect = NutraChartPrimitives.TargetDashEffect,
+                )
                 val maxBarWidth = when (selectedRange) {
                     AnalyticsRangeOption.DAYS_7 -> 22.dp.toPx()
                     AnalyticsRangeOption.DAYS_14 -> 12.dp.toPx()
@@ -649,13 +705,21 @@ private fun BarChartCanvas(
                 }
 
                 onDrawBehind {
-                    drawLine(
-                        color = subtleTertiary,
-                        start = Offset(0f, targetY),
-                        end = Offset(size.width, targetY),
-                        strokeWidth = strokePx,
-                        pathEffect = NutraChartPrimitives.TargetDashEffect,
-                    )
+                    if (steppedTargetPath != null) {
+                        drawPath(
+                            path = steppedTargetPath,
+                            color = subtleTertiary,
+                            style = steppedStroke,
+                        )
+                    } else {
+                        drawLine(
+                            color = subtleTertiary,
+                            start = Offset(0f, targetY),
+                            end = Offset(size.width, targetY),
+                            strokeWidth = strokePx,
+                            pathEffect = NutraChartPrimitives.TargetDashEffect,
+                        )
+                    }
                     if (count == 0) return@onDrawBehind
 
                     val activeIdx = scrubbedIndexState.value

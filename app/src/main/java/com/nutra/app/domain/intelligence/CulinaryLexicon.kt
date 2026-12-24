@@ -34,7 +34,8 @@ internal object CulinaryLexicon {
         "piyaz", "humus", "acili ezme", "tursu", "rus salata", "saksuka",
     )
     val RAW_LEMON_WORD_TOKENS = arrayOf(" limon ")
-    val ALCOHOL_WORD_TOKENS = arrayOf(" bira ", " sarap ", " raki ", " viski ", " votka ", " cin ")
+    val ALCOHOL_WORD_TOKENS = arrayOf(" bira ", " sarap ", " raki ", " viski ", " votka ", " cin ", " likor ", " sampanya ", " tekila ", " kokteyl ", " alkol ")
+    val PORK_TOKENS = arrayOf("domuz", "bacon", "prosciutto", "pancetta", "pork", "lard", "domuz jambon", "domuz sosis", "domuz salam")
     val DRY_OR_EXCLUDED_DRINK_TOKENS = arrayOf(
         "dokme cay", "poset cay", "granul kahve", "turk kahvesi kuru",
         "enerji icecegi", "red bull",
@@ -45,8 +46,8 @@ internal object CulinaryLexicon {
         "tere", "turp", "semizotu", "avokado", "yesil biber", "kapya", "carliston", "sivri biber",
         "gobek", "kivircik", "kirmizi lahana",
     )
-    val DAIRY_ROLE_TOKENS = arrayOf("yogurt", "ayran", "kefir", "cacik", "haydari", "peynir", "kasar", "ezine", "labne")
-    val DAIRY_ROLE_WORD_TOKENS = arrayOf(" lor ")
+    val DAIRY_ROLE_TOKENS = arrayOf("yogurt", "ayran", "kefir", "haydari", "peynir", "kasar", "ezine", "labne")
+    val DAIRY_ROLE_WORD_TOKENS = arrayOf(" lor ", " cacik ")
     val PROTEIN_DRINK_TOKENS = arrayOf("sut", "ayran", "kefir", "probiyotik", "protein")
     val CARB_SIDE_DISH_TOKENS = arrayOf("pilav", "makarna", "eriste", "kuskus", "patates", "kisir", "bulgur", "sehriye")
     val LIGHT_VEG_DISH_TOKENS = arrayOf("zeytinyagli", "salata", "brokoli", "ispanak", "kabak", "taze fasulye", "bamya", "pirasa", "enginar", "kereviz", "semizotu", "bezelye")
@@ -61,11 +62,11 @@ internal object CulinaryLexicon {
     val FAST_FOOD_TOKENS = arrayOf("hamburger", "cheeseburger", "pizza", "hot dog", "nugget", "patates kizartma", "sandvic")
     val PROCESSED_MEAT_TOKENS = arrayOf("salam", "sosis", "sucuk", "nugget", "jambon", "pepperoni")
 
-    val FISH_TOKENS = arrayOf("balik", "somon", "levrek", "cipura", "hamsi", "palamut", "sardalya", "uskumru", "karides", "kalamar", "midye", "alabalik", "istavrit", "mezgit", "lufer")
+    val FISH_TOKENS = arrayOf("balik", "baligi", "somon", "levrek", "cipura", "hamsi", "palamut", "sardalya", "uskumru", "karides", "kalamar", "midye", "alabalik", "istavrit", "mezgit", "lufer")
     val FISH_WORD_TOKENS = arrayOf(" ton ")
-    val POULTRY_TOKENS = arrayOf("tavuk", "pilic", "hindi", "banvit", "keskinoglu")
+    val POULTRY_TOKENS = arrayOf("tavuk", "tavugu", "pilic", "pilici", "hindi", "banvit", "keskinoglu")
     val EXPLICIT_RED_MEAT_TOKENS = arrayOf(
-        "kuzu", "sigir", "pastirma", "sucuk", "salam", "sosis", "jambon", "pepperoni",
+        "kuzu", "sigir", "pastirma", "sucuk", "sucugu", "salam", "sosis", "jambon", "pepperoni",
         "et sote", "kiymali", "kiyma", "kavurma", "antrikot", "bonfile", "biftek", "pirzola",
         "iskembe", "kelle", "paca", "iskender", "tas kebabi", "adana kebap", "adana durum",
         "urfa kebap", "urfa durum", "beyti",
@@ -79,7 +80,7 @@ internal object CulinaryLexicon {
     val HONEY_SUBSTRING_TOKENS = arrayOf("cicek bali", "cam bali", "suzme bal", "karakovan")
     val PLANT_MILK_TOKENS = arrayOf("badem sutu", "yulaf sutu", "soya sutu", "hindistan cevizi sutu", "bitkisel sut", "yulafli icecek")
     val DAIRY_ALLERGEN_TOKENS = arrayOf(
-        "sut", "yogurt", "peynir", "ayran", "kefir", "kasar", "ezine", "labne",
+        "sut", "sutu", "yogurt", "yogurdu", "peynir", "ayran", "kefir", "kasar", "ezine", "labne",
         "krema", "tereyag", "cacik", "haydari", "kaymak", "sutlac", "muhallebi", "kazandibi",
         "dondurma", "whey", "tulum", "hellim", "cheddar", "mozzarella", "yayla corbasi",
         "kremali", "manti", "alinazik", "hunkar", "iskender", "milk", "probiyotik",
@@ -87,13 +88,14 @@ internal object CulinaryLexicon {
     )
     val DAIRY_ALLERGEN_WORD_TOKENS = arrayOf(" lor ")
     val GLUTEN_ALLERGEN_TOKENS = arrayOf(
-        "ekmek", "bugday", "bulgur", "makarna", "borek", "simit", "pogaca", "gozleme",
+        "ekmek", "ekmegi", "bugday", "bulgur", "makarna", "borek", "boregi", "simit", "simidi", "pogaca", "gozleme",
         "katmer", "manti", "lahmacun", "pide", "pizza", "hamburger", "tost", "sandvic",
         "biskuvi", "kraker", "popkek", "pasta", "baklava", "kuskus", "sehriye", "eriste",
-        "tarhana", "galeta", "lavas", "yufka", "arpa sehriye", "cavdar", "irmik", "gevrek",
+        "tarhana", "galeta", "lavas", "yufka", "arpa sehriye", "cavdar", "irmik", "gevrek", "gevregi",
         "musli", "granola", "gofret", "kurabiye", "waffle", "krep", "pankek", "ezogelin",
         "nugget", "icli kofte", "kisir", "cig kofte", "mercimek kofte", "kepekli",
         "kunefe", "kadayif", "sekerpare", "lokma", "cornetto", "un helva", "un corba", "un kurabiye",
+        "yulaf", "bazlama", "acma", "pisi", "kruvasan", "grissini", "etimek", "spagetti", "lazanya", "noodle", "tortilla", "wrap",
     )
     val GLUTEN_ALLERGEN_WORD_TOKENS = arrayOf(" kek ", " keki ", " arpa ", " unlu ")
     val EGG_ALLERGEN_TOKENS = arrayOf("yumurta", "omlet", "menemen", "cilbir", "mayonez", "krep", "pankek", "waffle", "popkek", "manti")
@@ -102,9 +104,9 @@ internal object CulinaryLexicon {
         "badem", "ceviz", "findik", "antep fistigi", "sam fistigi", "kaju", "kuruyemis",
         "asorti", "pikan", "fistikli", "kestane", "nutella", "sarelle", "banada", "kinder",
     )
-    val PEANUT_ALLERGEN_TOKENS = arrayOf("yer fistik", "fistik ezme")
+    val PEANUT_ALLERGEN_TOKENS = arrayOf("yer fistik", "yer fistigi", "fistik ezme", "fistik ezmeli")
     val SOY_ALLERGEN_TOKENS = arrayOf("soya", "tofu", "edamame")
-    val SESAME_ALLERGEN_TOKENS = arrayOf("susam", "tahin", "humus", "simit", "kurek helva", "yaz helva")
+    val SESAME_ALLERGEN_TOKENS = arrayOf("susam", "tahin", "humus", "simit", "simidi", "kurek helva", "yaz helva")
     val SESAME_WORD_TOKENS = arrayOf(" susam ")
     val LEGUME_ALLERGEN_TOKENS = arrayOf("mercimek", "fasulye", "nohut", "barbunya", "bezelye", "bakla", "borulce", "humus", "falafel", "ezogelin", "soya")
 }

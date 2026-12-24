@@ -61,6 +61,7 @@ import com.nutra.app.domain.model.BiomarkerType
 import com.nutra.app.domain.model.BloodLabEntryDraft
 import com.nutra.app.domain.model.BloodLabRangeOption
 import com.nutra.app.domain.model.BloodLabSessionWithMeasurements
+import com.nutra.app.domain.model.FastingState
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.delay
 
@@ -80,9 +81,11 @@ fun BloodLabDetailScreen(
         note: String?,
         entries: List<BloodLabEntryDraft>,
         existingSession: BloodLabSessionWithMeasurements?,
+        fastingState: FastingState,
     ) -> Unit,
     onDeleteSession: (BloodLabSessionWithMeasurements) -> Unit,
     onNavigateBack: () -> Unit,
+    onBatchSheetDismissed: () -> Unit = {},
     feedbackMessage: String? = null,
     feedbackEventId: Long = 0L,
     onClearFeedback: () -> Unit = {},
@@ -300,10 +303,14 @@ fun BloodLabDetailScreen(
         BloodLabBatchEntrySheet(
             existingSession = editingSession,
             referencePolicy = referencePolicy,
-            onDismiss = { showBatchSheet = false },
-            onSave = { dateIso, labName, note, entries, existing ->
-                onSaveSession(dateIso, labName, note, entries, existing)
+            onDismiss = {
                 showBatchSheet = false
+                onBatchSheetDismissed()
+            },
+            onSave = { dateIso, labName, note, entries, existing, fastingState ->
+                onSaveSession(dateIso, labName, note, entries, existing, fastingState)
+                showBatchSheet = false
+                onBatchSheetDismissed()
             },
         )
     }
@@ -349,7 +356,11 @@ private fun BloodLabSessionHistoryCard(
                     style = NutraTheme.typography.titleSmall,
                     color = colors.textPrimary,
                 )
-                val meta = listOfNotNull(bundle.session.labName, bundle.session.note).joinToString(" · ")
+                val meta = listOfNotNull(
+                    bundle.session.labName,
+                    bundle.session.fastingState.takeIf { it != FastingState.UNSPECIFIED }?.title,
+                    bundle.session.note,
+                ).joinToString(" · ")
                 if (meta.isNotBlank()) {
                     Text(
                         text = meta,

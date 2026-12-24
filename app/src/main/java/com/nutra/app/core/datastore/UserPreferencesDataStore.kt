@@ -50,6 +50,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.IOException
+import java.time.LocalDate
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -252,7 +253,10 @@ open class UserPreferencesDataStore internal constructor(
 
         val dietaryProfile = prefs[Keys.DIETARY_PROFILE_JSON]
             ?.takeIf { it.isNotBlank() }
-            ?.let { raw -> runCatching { sanitizeDietaryProfileData(prefsJson.decodeFromString<DietaryProfile>(raw)) }.getOrNull() }
+            ?.let { raw ->
+                runCatching { sanitizeDietaryProfileData(prefsJson.decodeFromString<DietaryProfile>(raw)) }.getOrNull()
+                    ?: lastKnownGoodProfile?.dietaryProfile
+            }
             ?: DietaryProfile()
 
         val microGoalOverrides = prefs[Keys.MICRONUTRIENT_GOAL_OVERRIDES_JSON]
@@ -264,6 +268,7 @@ open class UserPreferencesDataStore internal constructor(
                         rawMap.mapNotNull { (k, v) -> MicronutrientType.BY_NAME[k]?.let { it to v } }.toMap(),
                     )
                 }.getOrNull()
+                    ?: lastKnownGoodProfile?.micronutrientGoalOverrides
             }
             ?: emptyMap()
 
@@ -288,7 +293,15 @@ open class UserPreferencesDataStore internal constructor(
         )
     }
 
-    suspend fun getSnapshot(): UserProfile = sharedProfileFlow.first()
+    suspend fun getSnapshot(): UserProfile {
+        currentCachedProfile()?.let { return it }
+        val state = _storageState.first { it !is ProfileStorageState.Loading }
+        return when (state) {
+            is ProfileStorageState.Loaded -> state.profile
+            is ProfileStorageState.ReadError -> throw IOException(state.message)
+            ProfileStorageState.Loading -> error("Unreachable")
+        }
+    }
 
     suspend fun saveOnboardingProfile(profile: UserProfile) {
         val safeGoals = sanitizeMacroGoals(profile.goals)
@@ -430,7 +443,7 @@ open class UserPreferencesDataStore internal constructor(
             prefs[Keys.DIETARY_PROFILE_JSON] = prefsJson.encodeToString(sanitizeDietaryProfile(profile.dietaryProfile))
             prefs[Keys.ADAPTIVE_METABOLISM_ENABLED] = profile.adaptiveMetabolismEnabled
             val reviewDate = profile.lastAdaptiveReviewDateIso?.trim().orEmpty()
-            if (reviewDate.isNotEmpty()) {
+            if (reviewDate.isNotEmpty() && runCatching { LocalDate.parse(reviewDate) }.isSuccess) {
                 prefs[Keys.LAST_ADAPTIVE_REVIEW_DATE_ISO] = reviewDate
             } else {
                 prefs.remove(Keys.LAST_ADAPTIVE_REVIEW_DATE_ISO)
@@ -445,22 +458,23 @@ open class UserPreferencesDataStore internal constructor(
             }
             prefs[Keys.HIDE_BLOOD_LAB_CARD_ON_ANALYTICS] = profile.hideBloodLabCardOnAnalytics
         }
-        applySystemNightMode(profile.themePreference)
+        runCatching { applySystemNightMode(profile.themePreference) }
     }
 
     suspend fun updateMicronutrientGoalOverride(type: MicronutrientType, customTarget: Float?) {
         editPreferences { prefs ->
-            val current = prefs[Keys.MICRONUTRIENT_GOAL_OVERRIDES_JSON]
-                ?.takeIf { it.isNotBlank() }
-                ?.let { raw ->
-                    runCatching {
-                        prefsJson.decodeFromString<Map<String, Float>>(raw)
-                            .mapNotNull { (k, v) -> MicronutrientType.BY_NAME[k]?.let { it to v } }
-                            .toMap()
-                    }.getOrNull()
-                }
-                .orEmpty()
-                .toMutableMap()
+            val rawOverrides = prefs[Keys.MICRONUTRIENT_GOAL_OVERRIDES_JSON]
+            val current = if (!rawOverrides.isNullOrBlank()) {
+                val parsed = runCatching {
+                    prefsJson.decodeFromString<Map<String, Float>>(rawOverrides)
+                        .mapNotNull { (k, v) -> MicronutrientType.BY_NAME[k]?.let { it to v } }
+                        .toMap()
+                }.getOrNull()
+                (parsed ?: lastKnownGoodProfile?.micronutrientGoalOverrides
+                    ?: throw IOException("Mikro besin hedefleri okunamadı.")).toMutableMap()
+            } else {
+                mutableMapOf()
+            }
             if (customTarget == null || !customTarget.isFinite() || customTarget <= 0f) {
                 current.remove(type)
             } else {

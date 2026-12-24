@@ -60,20 +60,27 @@ class WaterReminderReceiver : BroadcastReceiver() {
     }
 
     internal suspend fun handleReminderTrigger() {
-        val profile = preferencesDataStore.getSnapshot()
-        val settings = profile.waterReminder
-        if (!settings.enabled) {
-            waterReminderScheduler.cancel()
-            return
-        }
+        var settingsToReschedule = preferencesDataStore.currentCachedProfile()?.waterReminder
+        var goalReachedToday = false
 
-        // Always reschedule the next reminder slot even if DB/notification check throws transiently
+        // Always reschedule the next reminder slot even if DataStore/DB/notification check throws transiently
         try {
+            val profile = preferencesDataStore.getSnapshot()
+            val settings = profile.waterReminder
+            settingsToReschedule = settings
+            if (!settings.enabled) {
+                waterReminderScheduler.cancel()
+                return
+            }
+
             val nowTime = LocalTime.now()
             if (WaterReminderScheduleCalculator.isWithinActiveWindow(nowTime, settings)) {
                 val todayWaterMl = nutritionRepository.getWaterMl(LocalDate.now().toString())
                 val goalWaterMl = profile.goals.waterMl
-                if (!settings.stopWhenGoalReached || todayWaterMl < goalWaterMl) {
+                if (settings.stopWhenGoalReached && todayWaterMl >= goalWaterMl) {
+                    goalReachedToday = true
+                    waterReminderScheduler.dismissNotification()
+                } else {
                     waterReminderScheduler.showReminderNotification(
                         todayWaterMl = todayWaterMl,
                         goalWaterMl = goalWaterMl,
@@ -81,7 +88,14 @@ class WaterReminderReceiver : BroadcastReceiver() {
                 }
             }
         } finally {
-            waterReminderScheduler.sync(settings, minLeadSeconds = 60L)
+            val activeSettings = settingsToReschedule
+            if (activeSettings != null && activeSettings.enabled) {
+                if (goalReachedToday) {
+                    waterReminderScheduler.syncForTomorrow(activeSettings)
+                } else {
+                    waterReminderScheduler.sync(activeSettings, minLeadSeconds = 60L)
+                }
+            }
         }
     }
 

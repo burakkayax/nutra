@@ -10,6 +10,8 @@ import com.nutra.app.domain.model.FoodItem
 import com.nutra.app.domain.model.MealLogItem
 import com.nutra.app.domain.model.MealType
 import com.nutra.app.domain.model.SmartComboSuggestion
+import java.text.Collator
+import java.util.Locale
 import javax.inject.Inject
 import kotlin.math.exp
 import kotlin.math.ln
@@ -86,7 +88,9 @@ class ContextualMealRankerAndComboEngine @Inject constructor(
         query: String,
         selectedCategory: FoodCategory,
     ): List<FoodItem> {
-        val normQuery = if (query.isBlank()) "" else TurkishTextNormalizer.normalize(query)
+        val trimmedQuery = query.trim()
+        val isDigitsBarcodeQuery = trimmedQuery.length in 8..14 && trimmedQuery.all(Char::isDigit)
+        val normQuery = if (trimmedQuery.isEmpty()) "" else TurkishTextNormalizer.normalize(trimmedQuery)
         val queryTokens = if (normQuery.isEmpty()) emptyList() else TurkishTextNormalizer.tokenizeNormalized(normQuery)
         val mealSpecificCounts = stats.mealSpecificCounts
         val mealSpecificLatestTime = stats.mealSpecificLatestTime
@@ -98,15 +102,45 @@ class ContextualMealRankerAndComboEngine @Inject constructor(
         for (i in allFoods.indices) {
             val food = allFoods[i]
             val categoryMatch = selectedCategory == FoodCategory.ALL ||
-                (selectedCategory == FoodCategory.CUSTOM && (food.isCustom || food.isFavorite)) ||
+                (selectedCategory == FoodCategory.CUSTOM && food.isCustom) ||
                 food.category == selectedCategory
             if (!categoryMatch) continue
 
-            if (queryTokens.isNotEmpty()) {
+            val exactBarcodeHit = isDigitsBarcodeQuery && food.barcode == trimmedQuery
+            var searchMatchBonus = 0.0
+            if (queryTokens.isNotEmpty() && !exactBarcodeHit) {
                 val normSearch = food.normalizedSearchText.ifBlank {
-                    TurkishTextNormalizer.normalize("${food.name} ${food.subtitle}")
+                    TurkishTextNormalizer.normalize(
+                        buildString(96) {
+                            append(food.name)
+                            if (!food.brand.isNullOrBlank()) {
+                                append(' ')
+                                append(food.brand)
+                            }
+                            if (food.subtitle.isNotBlank()) {
+                                append(' ')
+                                append(food.subtitle)
+                            }
+                            if (!food.barcode.isNullOrBlank()) {
+                                append(' ')
+                                append(food.barcode)
+                            }
+                        },
+                    )
                 }
-                if (!TurkishTextNormalizer.matchesNormalizedTokens(normSearch, queryTokens)) continue
+                val searchTokens = TurkishTextNormalizer.tokenizeNormalized(normSearch)
+                var totalMatchScore = 0.0
+                var allMatched = true
+                for (tIdx in queryTokens.indices) {
+                    val mScore = TurkishTextNormalizer.tokenMatchScore(normSearch, searchTokens, queryTokens[tIdx])
+                    if (mScore <= 0.0) {
+                        allMatched = false
+                        break
+                    }
+                    totalMatchScore += mScore
+                }
+                if (!allMatched) continue
+                searchMatchBonus = (totalMatchScore / queryTokens.size.toDouble()) * 32.0
             }
 
             val mealFreq = mealSpecificCounts[food.id] ?: 0
@@ -120,19 +154,30 @@ class ContextualMealRankerAndComboEngine @Inject constructor(
             }
 
             var score = 0.0
-            score += mealFreq * 28.0
+            // Logarithmic cap prevents one staple logged 200x from burying exact/better search matches
+            score += ln(1.0 + mealFreq) * 28.0
             score += recencyRatio * 18.0
-            score += globalFreq * 5.0
+            score += ln(1.0 + globalFreq) * 6.0
             if (food.isFavorite) score += 22.0
             if (food.preferredMealTypes.contains(mealType)) score += 14.0
-            if (normQuery.isNotEmpty()) {
+            if (exactBarcodeHit) {
+                score += 120.0
+            } else if (normQuery.isNotEmpty()) {
                 val normName = food.normalizedName.ifBlank {
                     TurkishTextNormalizer.normalize(food.name)
                 }
+                val nameTokens = TurkishTextNormalizer.tokenizeNormalized(normName)
+                var nameMatchSum = 0.0
+                var allInName = true
+                for (tIdx in queryTokens.indices) {
+                    val ns = TurkishTextNormalizer.tokenMatchScore(normName, nameTokens, queryTokens[tIdx])
+                    if (ns <= 0.0) allInName = false else nameMatchSum += ns
+                }
+                score += searchMatchBonus
                 when {
-                    normName == normQuery -> score += 60.0
-                    normName.startsWith(normQuery) -> score += 35.0
-                    TurkishTextNormalizer.matchesNormalizedTokens(normName, queryTokens) -> score += 18.0
+                    normName == normQuery -> score += 65.0
+                    normName.startsWith(normQuery) -> score += 40.0
+                    allInName -> score += 20.0 + (nameMatchSum / queryTokens.size) * 14.0
                 }
                 if (food.brand == null && !food.isCustom) {
                     score += 4.0
@@ -141,9 +186,10 @@ class ContextualMealRankerAndComboEngine @Inject constructor(
             scored.add(ScoredFood(food, score))
         }
 
+        val trCollator = TR_COLLATOR
         scored.sortWith { a, b ->
             val cmp = b.score.compareTo(a.score)
-            if (cmp != 0) cmp else a.food.name.compareTo(b.food.name)
+            if (cmp != 0) cmp else trCollator.compare(a.food.name, b.food.name)
         }
         val result = ArrayList<FoodItem>(scored.size)
         for (i in scored.indices) {
@@ -258,18 +304,40 @@ class ContextualMealRankerAndComboEngine @Inject constructor(
                             existing.latestTimestamp = basketMaxTs
                         }
                     }
+                    // Also mine frequent 2-item and 3-item subsets so varying baskets still surface core pairs
+                    if (distinctItems.size >= 3) {
+                        val subsetCap = distinctItems.size.coerceAtMost(6)
+                        for (a in 0 until subsetCap) {
+                            for (b in a + 1 until subsetCap) {
+                                val pairList = listOf(distinctItems[a], distinctItems[b])
+                                val pKey = "${cachedNorm(pairList[0].foodName)}|${cachedNorm(pairList[1].foodName)}"
+                                val pExisting = signatureMap[pKey]
+                                if (pExisting == null) {
+                                    signatureMap[pKey] = HistoricalBasketGroup(pairList, 1, basketMaxTs)
+                                } else {
+                                    pExisting.count++
+                                    if (basketMaxTs > pExisting.latestTimestamp) pExisting.latestTimestamp = basketMaxTs
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
             val topHistoricalBaskets = ArrayList(signatureMap.values)
             topHistoricalBaskets.sortWith { a, b ->
                 val countCmp = b.count.compareTo(a.count)
-                if (countCmp != 0) countCmp else b.latestTimestamp.compareTo(a.latestTimestamp)
+                if (countCmp != 0) {
+                    countCmp
+                } else {
+                    val sizeCmp = b.sampleBasket.size.compareTo(a.sampleBasket.size)
+                    if (sizeCmp != 0) sizeCmp else b.latestTimestamp.compareTo(a.latestTimestamp)
+                }
             }
 
-            val limit = topHistoricalBaskets.size.coerceAtMost(2)
-            for (index in 0 until limit) {
-                val group = topHistoricalBaskets[index]
+            val addedSignatures = HashSet<String>(4)
+            for (group in topHistoricalBaskets) {
+                if (suggestions.size >= 2) break
                 val sampleBasket = group.sampleBasket
                 val missingItems = ArrayList<MealLogItem>(sampleBasket.size)
                 for (i in sampleBasket.indices) {
@@ -279,6 +347,8 @@ class ContextualMealRankerAndComboEngine @Inject constructor(
                     }
                 }
                 if (missingItems.size >= 2) {
+                    val missSig = missingItems.map { cachedNorm(it.foodName) }.sorted().joinToString("|")
+                    if (!addedSignatures.add(missSig)) continue
                     val count = group.count
                     val title = missingItems.take(3).joinToString(" + ") { shortComboFoodName(it.foodName) }
                     val mealTitle = if (mealType == MealType.SNACK) "Ara öğünde" else "${mealType.title} öğününde"
@@ -289,7 +359,7 @@ class ContextualMealRankerAndComboEngine @Inject constructor(
                     }
                     suggestions.add(
                         SmartComboSuggestion(
-                            id = "hist_${mealType.name}_$index",
+                            id = "hist_${mealType.name}_${missSig.hashCode().toUInt().toString(16)}",
                             title = title,
                             subtitle = subtitle,
                             items = missingItems.map { log ->
@@ -391,6 +461,9 @@ class ContextualMealRankerAndComboEngine @Inject constructor(
     }
 
     private companion object {
+        val TR_COLLATOR: Collator = Collator.getInstance(Locale.forLanguageTag("tr-TR")).apply {
+            strength = Collator.PRIMARY
+        }
         val LN_2 = ln(2.0)
         const val RECENCY_HALF_LIFE_DAYS = 14.0
         val BLUEPRINTS_BY_MEAL: Map<MealType, List<Triple<String, String, List<String>>>> = mapOf(

@@ -8,6 +8,8 @@ import com.nutra.app.domain.model.FoodFeedbackRecord
 import com.nutra.app.domain.model.FoodItem
 import com.nutra.app.domain.model.GoalHistoryEntry
 import com.nutra.app.domain.model.MealLogItem
+import com.nutra.app.domain.model.MetabolismSnapshotRecord
+import com.nutra.app.domain.model.SavedMealTemplate
 import com.nutra.app.domain.model.ServingUnit
 import com.nutra.app.domain.model.ServingUnitLabels
 import com.nutra.app.domain.model.SupplementDefinition
@@ -36,6 +38,8 @@ data class NutraBackupPayload(
     val supplementLogs: List<SupplementLogEntry> = emptyList(),
     val bloodLabSessions: List<BloodLabSessionWithMeasurements> = emptyList(),
     val includesBloodLabs: Boolean = false,
+    val metabolismSnapshots: List<MetabolismSnapshotRecord> = emptyList(),
+    val savedMealTemplates: List<SavedMealTemplate> = emptyList(),
 )
 
 @Immutable
@@ -131,7 +135,7 @@ internal fun verifyJsonNestingDepth(bytes: ByteArray, maxDepth: Int = MAX_JSON_N
         }
         i++
     }
-    return depth == 0 && !inString
+    return depth == 0 && !inString && !inString
 }
 
 internal fun verifyJsonNestingDepth(rawJson: String, maxDepth: Int = MAX_JSON_NESTING_DEPTH): Boolean {
@@ -162,7 +166,7 @@ internal fun verifyJsonNestingDepth(rawJson: String, maxDepth: Int = MAX_JSON_NE
             }
         }
     }
-    return depth == 0
+    return depth == 0 && !inString
 }
 
 internal fun analyzeBackupPayload(payload: NutraBackupPayload): BackupValidationReport {
@@ -192,9 +196,13 @@ internal fun analyzeBackupPayload(payload: NutraBackupPayload): BackupValidation
     val skippedSuppLogs = payload.supplementLogs.size - validSuppLogs
     val validLabSessions = payload.bloodLabSessions.count(::isValidBackupBloodLabSession)
     val skippedLabSessions = payload.bloodLabSessions.size - validLabSessions
-    val validLabMeasurements = payload.bloodLabSessions
-        .filter(::isValidBackupBloodLabSession)
-        .sumOf { bundle -> bundle.measurements.count(::isValidBackupBloodLabMeasurement) }
+    val validLabSessionsList = payload.bloodLabSessions.filter(::isValidBackupBloodLabSession)
+    val validLabMeasurements = validLabSessionsList.sumOf { bundle ->
+        bundle.measurements.count(::isValidBackupBloodLabMeasurement)
+    }
+    val skippedLabMeasurements = validLabSessionsList.sumOf { bundle ->
+        bundle.measurements.count { !isValidBackupBloodLabMeasurement(it) }
+    }
 
     if (blockingError == null) {
         if (payload.mealLogs.isNotEmpty() && validMeals == 0) {
@@ -219,6 +227,7 @@ internal fun analyzeBackupPayload(payload: NutraBackupPayload): BackupValidation
     if (skippedSuppDefs > 0) warnings.add("$skippedSuppDefs geçersiz takviye tanımı atlanacak.")
     if (skippedSuppLogs > 0) warnings.add("$skippedSuppLogs geçersiz takviye kaydı atlanacak.")
     if (skippedLabSessions > 0) warnings.add("$skippedLabSessions geçersiz kan tahlili oturumu atlanacak.")
+    if (skippedLabMeasurements > 0) warnings.add("$skippedLabMeasurements geçersiz kan tahlili ölçümü atlanacak.")
 
     return BackupValidationReport(
         payload = payload,
@@ -307,7 +316,6 @@ internal fun remapAndSanitizeFoodFeedback(
 ): FoodFeedbackRecord {
     val remappedId = record.foodId?.let { importedFoodIdMap[it] }
         ?: record.foodName.takeIf { it.isNotBlank() }?.let { nameToTargetId[TurkishTextNormalizer.normalize(it)] }
-        ?: record.foodId
     val remappedKey = if (record.foodKey.startsWith("custom:") && remappedId != null && remappedId > 0L) {
         val parts = record.foodKey.split(':', limit = 3)
         val normSuffix = parts.getOrNull(2)?.takeIf { it.isNotBlank() }

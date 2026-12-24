@@ -26,6 +26,7 @@ internal object MealArchetypeAssembler {
         lowMicronutrients: Set<MicronutrientType>,
         highSodiumActive: Boolean,
         variationSeed: Int,
+        aboveRefNutrients: Set<MicronutrientType> = emptySet(),
     ): Map<MealRole, List<ClassifiedFood>> {
         val grouped = HashMap<MealRole, MutableList<ClassifiedFood>>()
         for (cf in pool) {
@@ -65,6 +66,7 @@ internal object MealArchetypeAssembler {
                     lowMicronutrients = lowMicronutrients,
                     highSodiumActive = highSodiumActive,
                     variationSeed = variationSeed,
+                    aboveRefNutrients = aboveRefNutrients,
                 )
             }
             result[role] = ranked.take(14)
@@ -81,6 +83,7 @@ internal object MealArchetypeAssembler {
         lowMicronutrients: Set<MicronutrientType>,
         highSodiumActive: Boolean,
         variationSeed: Int,
+        aboveRefNutrients: Set<MicronutrientType> = emptySet(),
     ): Double {
         val food = cf.food
         var s = 0.0
@@ -151,6 +154,12 @@ internal object MealArchetypeAssembler {
             if (b12 != null && b12 >= 0.6f) microBonus += 6.0
         }
         s += min(14.0, microBonus)
+        if (MicronutrientType.IRON in aboveRefNutrients && (food.ironMgPer100g ?: 0f) >= 2.5f) s -= 10.0
+        if (MicronutrientType.CALCIUM in aboveRefNutrients && (food.calciumMgPer100g ?: 0f) >= 250f) s -= 8.0
+        if (MicronutrientType.POTASSIUM in aboveRefNutrients && (food.potassiumMgPer100g ?: 0f) >= 500f) s -= 8.0
+        if (MicronutrientType.VITAMIN_B12 in aboveRefNutrients && (food.vitaminB12McgPer100g ?: 0f) >= 2.0f) s -= 10.0
+        if (MicronutrientType.ZINC in aboveRefNutrients && (food.zincMgPer100g ?: 0f) >= 2.5f) s -= 8.0
+        if (MicronutrientType.MAGNESIUM in aboveRefNutrients && (food.magnesiumMgPer100g ?: 0f) >= 80f) s -= 6.0
         if (highSodiumActive) {
             val na = cf.effectiveSodiumMgPer100g
             if (na != null) {
@@ -201,7 +210,9 @@ internal object MealArchetypeAssembler {
         when (mealType) {
             MealType.BREAKFAST -> {
                 val cheeses = dairies.filter { it.subRole == CulinarySubRole.CHEESE }.ifEmpty { dairies }
-                val yogurtsOrMilk = dairies.filter { it.subRole == CulinarySubRole.YOGURT_MILK }.ifEmpty { dairies }
+                val yogurtsOrMilk = dairies.filter {
+                    it.subRole == CulinarySubRole.YOGURT_MILK || it.subRole == CulinarySubRole.MILK_DRINK
+                }.ifEmpty { dairies }
                 val breads = carbs.filter { it.subRole == CulinarySubRole.BREAD }.ifEmpty { carbs }
                 val oats = carbs.filter { it.subRole == CulinarySubRole.OAT_CEREAL }.ifEmpty { carbs }
                 val eggMains = proteins.filter { it.subRole == CulinarySubRole.EGG_MAIN }.ifEmpty { proteins }
@@ -210,7 +221,7 @@ internal object MealArchetypeAssembler {
                 for (i in 0 until min(4, eggMains.size)) {
                     val main = eggMains[i]
                     val cheese = pickRotated(cheeses, i)
-                    val bread = pickRotated(breads, i)
+                    val bread = pickRotated(breads, i + 1)
                     val side = pickRotated(breakfastVegSides.ifEmpty { nuts }, i)
                     val items = listOfNotNull(main, cheese, bread, if (budget.targetCalories >= 480) side else null)
                     if (items.size >= 2) {
@@ -220,7 +231,7 @@ internal object MealArchetypeAssembler {
                 for (i in 0 until min(3, oats.size)) {
                     val oat = oats[i]
                     val base = pickRotated(yogurtsOrMilk, i)
-                    val fruit = pickRotated(fruits, i)
+                    val fruit = pickRotated(fruits, i + 1)
                     val nut = pickRotated(nuts, i)
                     val items = listOfNotNull(oat, base, fruit, if (budget.targetCalories >= 450) nut else null)
                     if (items.size >= 2) {
@@ -245,47 +256,69 @@ internal object MealArchetypeAssembler {
             }
 
             MealType.LUNCH, MealType.DINNER -> {
+                // Exclude plain MILK_DRINK from savory lunch/dinner mains so meat/stews are never paired with a glass of milk
                 val savoryDairies = dairies.filter {
                     it.subRole == CulinarySubRole.SAVORY_DAIRY || it.subRole == CulinarySubRole.YOGURT_MILK
-                }.ifEmpty { dairies }
+                }.ifEmpty { dairies.filter { it.subRole != CulinarySubRole.MILK_DRINK } }
+                val effectiveComposites = if (dietStyle == DietStyle.LOW_CARB) {
+                    composites.filter { it.food.carbsPer100g <= 22f }
+                } else {
+                    composites
+                }
                 val savoryCarbs = carbs.filter { it.subRole != CulinarySubRole.OAT_CEREAL }.ifEmpty { carbs }
                 val fiberCarbs = savoryCarbs.sortedByDescending { it.food.fiberPer100g ?: -1f }
-                val legumeOrFiberMains = (composites + soups).filter {
+                val legumeOrFiberMains = (effectiveComposites + soups).filter {
                     (it.food.fiberPer100g ?: 0f) >= 1.5f || AllergenTag.LEGUMES in it.allergens
                 }
 
                 for (i in 0 until min(6, proteins.size)) {
                     val protein = proteins[i]
                     val carbPool = if (lowFiberActive) fiberCarbs else savoryCarbs
-                    val carb = if (dietStyle == DietStyle.LOW_CARB) pickRotated(vegSides, i) else pickRotated(carbPool, i)
                     val dairy = pickRotated(savoryDairies, i)
                     val veg = pickRotated(vegSides, i)
-                    val combo = listOfNotNull(protein, carb, dairy ?: veg)
-                    if (combo.size >= 2) {
-                        candidates.add(
-                            RawMealCandidate(
-                                combo,
-                                if (budget.targetProteinGrams >= 35f) RecommendationStyleTag.HIGH_PROTEIN else RecommendationStyleTag.BALANCED_TURKISH,
-                                false,
-                            ),
-                        )
-                    }
-                    if (veg != null && carb != null && veg.feedbackKey != carb.feedbackKey) {
-                        candidates.add(
-                            RawMealCandidate(
-                                listOf(protein, carb, veg),
-                                if (lowFiberActive) RecommendationStyleTag.FIBER_RICH else RecommendationStyleTag.BALANCED_TURKISH,
-                                false,
-                            ),
-                        )
+                    if (dietStyle == DietStyle.LOW_CARB) {
+                        val fatSide = pickRotated(nuts, i)
+                        val side = dairy ?: fatSide
+                        val combo = listOfNotNull(protein, veg, side).distinctBy { it.feedbackKey }
+                        if (combo.size >= 2) {
+                            candidates.add(RawMealCandidate(combo, RecommendationStyleTag.HIGH_PROTEIN, false))
+                        }
+                        if (dairy != null && fatSide != null) {
+                            val altCombo = listOfNotNull(protein, pickRotated(vegSides, i + 1), dairy).distinctBy { it.feedbackKey }
+                            if (altCombo.size >= 2) {
+                                candidates.add(RawMealCandidate(altCombo, RecommendationStyleTag.BALANCED_TURKISH, false))
+                            }
+                        }
+                    } else {
+                        val carb = pickRotated(carbPool, i)
+                        val altCarb = pickRotated(carbPool, i + 1)
+                        val combo = listOfNotNull(protein, carb, dairy ?: veg).distinctBy { it.feedbackKey }
+                        if (combo.size >= 2) {
+                            candidates.add(
+                                RawMealCandidate(
+                                    combo,
+                                    if (budget.targetProteinGrams >= 35f) RecommendationStyleTag.HIGH_PROTEIN else RecommendationStyleTag.BALANCED_TURKISH,
+                                    false,
+                                ),
+                            )
+                        }
+                        if (veg != null && altCarb != null && veg.feedbackKey != altCarb.feedbackKey) {
+                            candidates.add(
+                                RawMealCandidate(
+                                    listOf(protein, altCarb, veg),
+                                    if (lowFiberActive) RecommendationStyleTag.FIBER_RICH else RecommendationStyleTag.BALANCED_TURKISH,
+                                    false,
+                                ),
+                            )
+                        }
                     }
                 }
 
-                for (i in 0 until min(5, composites.size)) {
-                    val dish = composites[i]
+                for (i in 0 until min(5, effectiveComposites.size)) {
+                    val dish = effectiveComposites[i]
                     val veg = pickRotated(vegSides, i)
-                    val dairy = pickRotated(savoryDairies, i)
-                    val combo = listOfNotNull(dish, veg, dairy)
+                    val dairy = pickRotated(savoryDairies, i + 1)
+                    val combo = listOfNotNull(dish, veg, dairy).distinctBy { it.feedbackKey }
                     if (combo.size >= 2) {
                         candidates.add(
                             RawMealCandidate(
@@ -299,9 +332,9 @@ internal object MealArchetypeAssembler {
 
                 for (i in 0 until min(4, soups.size)) {
                     val soup = soups[i]
-                    val companion = pickRotated(proteins.ifEmpty { composites }, i)
-                    val side = pickRotated(vegSides.ifEmpty { savoryDairies }, i)
-                    val combo = listOfNotNull(soup, companion, side)
+                    val companion = pickRotated(proteins.ifEmpty { effectiveComposites }, i)
+                    val side = pickRotated(vegSides.ifEmpty { savoryDairies }, i + 1)
+                    val combo = listOfNotNull(soup, companion, side).distinctBy { it.feedbackKey }
                     if (combo.size >= 2) {
                         candidates.add(
                             RawMealCandidate(
@@ -316,8 +349,12 @@ internal object MealArchetypeAssembler {
                 for (i in 0 until min(4, legumeOrFiberMains.size)) {
                     val main = legumeOrFiberMains[i]
                     val veg = pickRotated(vegSides, i + 1)
-                    val third = pickRotated(savoryDairies.ifEmpty { fiberCarbs }, i)
-                    val combo = listOfNotNull(main, veg, third)
+                    val third = if (dietStyle == DietStyle.LOW_CARB) {
+                        pickRotated(savoryDairies.ifEmpty { nuts }, i)
+                    } else {
+                        pickRotated(savoryDairies.ifEmpty { fiberCarbs }, i)
+                    }
+                    val combo = listOfNotNull(main, veg, third).distinctBy { it.feedbackKey }
                     if (combo.size >= 2) {
                         candidates.add(RawMealCandidate(combo, RecommendationStyleTag.FIBER_RICH, false))
                     }
@@ -326,7 +363,9 @@ internal object MealArchetypeAssembler {
 
             MealType.SNACK -> {
                 val snackDairies = dairies.filter {
-                    it.subRole == CulinarySubRole.YOGURT_MILK || it.subRole == CulinarySubRole.CHEESE
+                    it.subRole == CulinarySubRole.YOGURT_MILK ||
+                        it.subRole == CulinarySubRole.CHEESE ||
+                        it.subRole == CulinarySubRole.MILK_DRINK
                 }.ifEmpty { dairies }
 
                 for (i in 0 until min(4, fruits.size)) {
@@ -397,10 +436,23 @@ internal object MealArchetypeAssembler {
 
         // Restrictive-diet graceful fallback
         if (candidates.size < 4 && allowed.size >= 2) {
-            val anchors = (proteins + composites + carbs + soups + fruits + vegSides + nuts + dairies)
+            val nonMilkAllowed = if (mealType == MealType.LUNCH || mealType == MealType.DINNER) {
+                allowed.filter { it.subRole != CulinarySubRole.MILK_DRINK }
+            } else {
+                allowed
+            }
+            val safeAllowed = nonMilkAllowed.ifEmpty { allowed }
+            val safeDairies = if (mealType == MealType.LUNCH || mealType == MealType.DINNER) {
+                dairies.filter { it.subRole != CulinarySubRole.MILK_DRINK }
+            } else {
+                dairies
+            }
+            val anchors = (proteins + composites + carbs + soups + fruits + vegSides + nuts + safeDairies)
+                .filter { it in safeAllowed }
                 .distinctBy { it.feedbackKey }
-                .ifEmpty { allowed.filter { it.role != MealRole.BEVERAGE }.ifEmpty { allowed } }
-            val companions = (vegSides + carbs + fruits + dairies + nuts + composites + soups)
+                .ifEmpty { safeAllowed.filter { it.role != MealRole.BEVERAGE }.ifEmpty { safeAllowed } }
+            val companions = (vegSides + carbs + fruits + safeDairies + nuts + composites + soups)
+                .filter { it in safeAllowed }
                 .distinctBy { it.feedbackKey }
                 .ifEmpty { anchors }
             for (i in 0 until min(6, anchors.size)) {

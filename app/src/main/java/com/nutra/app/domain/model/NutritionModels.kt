@@ -314,7 +314,7 @@ data class MealLogItem(
     val timestampMillis: Long,
     val baseUnit: String = "g",
 ) {
-    val formattedQuantity: String by lazy(LazyThreadSafetyMode.NONE) {
+    val formattedQuantity: String by lazy(LazyThreadSafetyMode.PUBLICATION) {
         val unitSuffix = ServingUnitLabels.normalizedBaseUnit(baseUnit)
         val safeGrams = if (totalGrams.isFinite() && totalGrams > 0f) totalGrams.roundToInt() else 0
         val safeMult = if (multiplier.isFinite() && multiplier > 0f) multiplier else 1f
@@ -384,6 +384,7 @@ data class DietaryProfile(
     val excludedAllergens: Set<AllergenTag> = emptySet(),
     val excludedKeywords: List<String> = emptyList(),
     val specialHealthGuardrail: Boolean = false,
+    val porkAndAlcoholFree: Boolean = false,
 )
 
 enum class GoalChangeSource(val title: String) {
@@ -439,6 +440,35 @@ data class MetabolismSnapshotRecord(
     val trendWeightKg: Float,
     val confidenceScore: Int,
     val qualityLevel: String,
+    val updatedAtMillis: Long = 0L,
+    val kalmanStateJson: String? = null,
+)
+
+@Immutable
+@Serializable
+data class SavedMealTemplateItem(
+    val foodId: Long? = null,
+    val foodName: String,
+    val unitLabel: String,
+    val multiplier: Float,
+    val totalGrams: Float,
+    val calories: Int,
+    val proteinGrams: Float,
+    val carbsGrams: Float,
+    val fatGrams: Float,
+    val baseUnit: String = "g",
+)
+
+@Immutable
+@Serializable
+data class SavedMealTemplate(
+    val id: Long = 0L,
+    val uid: String = "",
+    val name: String,
+    val defaultMealType: MealType = MealType.LUNCH,
+    val items: List<SavedMealTemplateItem>,
+    val totalCalories: Int = items.sumOf { it.calories },
+    val createdAtMillis: Long = 0L,
     val updatedAtMillis: Long = 0L,
 )
 

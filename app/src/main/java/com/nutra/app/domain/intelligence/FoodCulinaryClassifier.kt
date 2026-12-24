@@ -101,10 +101,13 @@ class FoodCulinaryClassifier @Inject constructor(
 
         if (food.allergenVerified) {
             val df = food.dietFlags
-            containsFish = df.containsFish
+            val inferredFish = containsAnyToken(normName, CulinaryLexicon.FISH_TOKENS) ||
+                containsAnyToken(paddedName, CulinaryLexicon.FISH_WORD_TOKENS)
+            containsFish = df.containsFish || inferredFish
             containsPoultry = df.containsPoultry
             containsRedMeat = df.containsRedMeat
-            allergens = food.allergens
+            // Union catalog-verified tags with lexicon safety net so omitted labels never leak allergens
+            allergens = food.allergens + detectAllergensFromNameOnly(normName, paddedName, containsFish)
             containsAnimalProduct = df.containsAnimalProduct ||
                 containsRedMeat || containsPoultry || containsFish ||
                 AllergenTag.DAIRY in allergens || AllergenTag.EGG in allergens || df.containsHoney
@@ -157,6 +160,8 @@ class FoodCulinaryClassifier @Inject constructor(
         val effectiveSodium = food.sodiumMgPer100g ?: food.saltPer100g?.let { it * 393.4f }
         val portionConstraint = PortionConstraintResolver.computePortionConstraint(food, role, normName, paddedName)
         val subRole = PortionConstraintResolver.resolveCulinarySubRole(food, role, normName, paddedName)
+        val containsPorkOrAlcohol = containsAnyToken(paddedName, CulinaryLexicon.ALCOHOL_WORD_TOKENS) ||
+            containsAnyToken(normName, CulinaryLexicon.PORK_TOKENS)
 
         return ClassifiedFood(
             food = food,
@@ -173,6 +178,7 @@ class FoodCulinaryClassifier @Inject constructor(
             portionConstraint = portionConstraint,
             effectiveSodiumMgPer100g = effectiveSodium,
             subRole = subRole,
+            containsPorkOrAlcohol = containsPorkOrAlcohol,
         )
     }
 
@@ -208,8 +214,8 @@ class FoodCulinaryClassifier @Inject constructor(
         if (food.category == FoodCategory.FRUIT_NUTS && containsAnyToken(paddedName, CulinaryLexicon.RAW_LEMON_WORD_TOKENS)) {
             return EdibilityStatus.COOKING_INGREDIENT_ONLY
         }
-        if (food.category == FoodCategory.DRINKS &&
-            (containsAnyToken(paddedName, CulinaryLexicon.ALCOHOL_WORD_TOKENS) || containsAnyToken(normName, CulinaryLexicon.DRY_OR_EXCLUDED_DRINK_TOKENS))
+        if (containsAnyToken(paddedName, CulinaryLexicon.ALCOHOL_WORD_TOKENS) ||
+            (food.category == FoodCategory.DRINKS && containsAnyToken(normName, CulinaryLexicon.DRY_OR_EXCLUDED_DRINK_TOKENS))
         ) {
             return EdibilityStatus.COOKING_INGREDIENT_ONLY
         }
@@ -236,7 +242,7 @@ class FoodCulinaryClassifier @Inject constructor(
             return EdibilityStatus.COOKING_INGREDIENT_ONLY
         }
         if (food.category == FoodCategory.GRAINS_BAKERY) {
-            if (prep.contains("kuru") || prep.contains("cig") || normName.contains("pismemis") || normName.contains("kuru")) {
+            if (prep.contains("kuru") || prep.contains("cig") || normName.contains("pismemis") || paddedName.contains(" kuru ")) {
                 if (!normName.contains("yulaf") && !normName.contains("musli") && !normName.contains("gevrek") && !normName.contains("ekmek")) {
                     return EdibilityStatus.COOKING_INGREDIENT_ONLY
                 }
@@ -260,6 +266,14 @@ class FoodCulinaryClassifier @Inject constructor(
 
     private fun resolveMealRole(food: FoodItem, normName: String, paddedName: String): MealRole {
         if (food.category == FoodCategory.SOUP || normName.contains("corba")) return MealRole.SOUP
+
+        // Composite pastries & baked dishes (e.g. "Peynirli Börek", "Kaşarlı Tost") must stay MAIN_COMPOSITE_DISH, not DAIRY_PROBIOTIC
+        if (food.category == FoodCategory.HOME_COOKED && containsAnyToken(normName, CulinaryLexicon.PASTRY_MAIN_TOKENS)) {
+            return MealRole.MAIN_COMPOSITE_DISH
+        }
+        if (food.category == FoodCategory.GRAINS_BAKERY && containsAnyToken(normName, CulinaryLexicon.PASTRY_MAIN_TOKENS)) {
+            return MealRole.MAIN_COMPOSITE_DISH
+        }
 
         if (containsAnyToken(normName, CulinaryLexicon.DAIRY_ROLE_TOKENS) ||
             containsAnyToken(paddedName, CulinaryLexicon.DAIRY_ROLE_WORD_TOKENS)

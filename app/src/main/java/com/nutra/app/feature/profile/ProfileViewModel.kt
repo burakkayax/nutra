@@ -309,10 +309,10 @@ class ProfileViewModel @Inject constructor(
                 prevGoals.proteinGrams != target.proteinGrams ||
                 prevGoals.carbsGrams != target.carbsGrams ||
                 prevGoals.fatGrams != target.fatGrams
+            val anyGoalChanged = energyOrMacrosChanged || prevGoals.waterMl != target.waterMl
             latestOptimisticGoals = target
             preferencesDataStore.updateGoals(target)
-            // Do not pollute calorie goal_history when the user only edited their daily water target
-            if (energyOrMacrosChanged) {
+            if (anyGoalChanged) {
                 nutritionRepository.recordGoalHistory(
                     goals = target,
                     goalType = previousSnapshot.goalType,
@@ -368,12 +368,14 @@ class ProfileViewModel @Inject constructor(
                 weightKg = p.currentWeightKg,
                 activityLevel = p.activityLevel,
                 goalType = p.goalType,
+                specialHealthGuardrail = p.dietaryProfile.specialHealthGuardrail,
             )
             persistGoalsLocked(calculated, historySource = GoalChangeSource.FORMULA)
-            val msg = if (p.isAdolescentObservationMode) {
-                "Gözlem modu referans hedefleri yenilendi (kalori açığı kapalı)"
-            } else {
-                "Hedefler formüle göre yenilendi"
+            val msg = when {
+                p.isAdolescentObservationMode -> "Gözlem modu referans hedefleri yenilendi (kalori açığı kapalı)"
+                p.dietaryProfile.specialHealthGuardrail && p.goalType == GoalType.LOSE_WEIGHT ->
+                    "Özel sağlık koruma modu aktif: kalori açığı uygulanmadan koruma hedefleri yenilendi"
+                else -> "Hedefler formüle göre yenilendi"
             }
             emitFeedback(
                 message = msg,
@@ -433,6 +435,7 @@ class ProfileViewModel @Inject constructor(
                 weightKg = safeCurrentWeight,
                 activityLevel = activityLevel,
                 goalType = effectiveGoalType,
+                specialHealthGuardrail = uiState.value.profile.dietaryProfile.specialHealthGuardrail,
             )
         } else {
             null
@@ -455,6 +458,7 @@ class ProfileViewModel @Inject constructor(
                         weightKg = safeCurrentWeight,
                         activityLevel = activityLevel,
                         goalType = effectiveGoalType,
+                        specialHealthGuardrail = previousSnapshot.dietaryProfile.specialHealthGuardrail,
                     )
                 } else {
                     null

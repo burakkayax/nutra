@@ -31,6 +31,7 @@ import com.nutra.app.domain.model.GoalType
 import com.nutra.app.domain.model.MacroGoals
 import com.nutra.app.domain.model.MealLogItem
 import com.nutra.app.domain.model.MealType
+import com.nutra.app.domain.model.MetabolismSnapshotRecord
 import com.nutra.app.domain.model.ThemePreference
 import com.nutra.app.domain.model.UserProfile
 import com.nutra.app.domain.model.WeightEntry
@@ -247,12 +248,14 @@ class ViewModelsReactiveAndGuardrailTest {
                 maxResults: Int,
                 precomputedEatingProfile: UserEatingProfile?,
                 recentSupplementLogs: List<com.nutra.app.domain.model.SupplementLogEntry>,
+                bloodLabFocusHints: Map<com.nutra.app.domain.model.MicronutrientType, com.nutra.app.domain.micronutrient.MicronutrientFocusHint>,
+                bloodLabAboveRefNutrients: Set<com.nutra.app.domain.model.MicronutrientType>,
             ): IntelligenceReport {
                 invokeCounter.incrementAndGet()
                 return super.generateRecommendations(
                     profile, dailySummary, mealType, catalogFoods, historicalLogs,
                     feedbackRecords, today, variationSeed, maxResults, precomputedEatingProfile,
-                    recentSupplementLogs,
+                    recentSupplementLogs, bloodLabFocusHints, bloodLabAboveRefNutrients,
                 )
             }
         }
@@ -299,9 +302,10 @@ class ViewModelsReactiveAndGuardrailTest {
                 weightEntries: List<WeightEntry>,
                 goalHistory: List<GoalHistoryEntry>,
                 today: LocalDate,
+                warmStartSnapshot: MetabolismSnapshotRecord?,
             ): MetabolismAnalysisResult {
                 analyzeCounter.incrementAndGet()
-                return super.analyze(profile, intakeObservations, weightEntries, goalHistory, today)
+                return super.analyze(profile, intakeObservations, weightEntries, goalHistory, today, warmStartSnapshot)
             }
         }
 
@@ -364,15 +368,13 @@ class ViewModelsReactiveAndGuardrailTest {
         )
         waitUntil { !vm.uiState.first().isLoading }
 
-        // 1. Water-only update must persist new waterMl without creating a spurious calorie-change history row
+        // 1. Water-only update must persist new waterMl and record waterGoalMl in goal_history without altering calories
         val beforeHistoryCount = database.nutraDao().getAllGoalHistorySnapshot().size
         vm.updateDailyGoals(vm.uiState.value.profile.goals.copy(waterMl = 3100))
-        waitUntil { preferences.getSnapshot().goals.waterMl == 3100 }
-        assertEquals(
-            "Water-only edit must not create a calorie goal_history row when calories did not change",
-            beforeHistoryCount,
-            database.nutraDao().getAllGoalHistorySnapshot().size,
-        )
+        waitUntil { database.nutraDao().getAllGoalHistorySnapshot().size > beforeHistoryCount }
+        val latestHistory = database.nutraDao().getAllGoalHistorySnapshot().last()
+        assertEquals(3100, latestHistory.waterGoalMl)
+        assertEquals(originalGoals.calories, latestHistory.calories)
 
         // 2. Recalculate with Mifflin-St Jeor + Undo restores previous goals cleanly
         vm.recalculateWithMifflinStJeor()

@@ -78,7 +78,7 @@ fun WeightHistoryScreen(
     latestWeightKg: Float,
     goalType: GoalType,
     onNavigateBack: () -> Unit,
-    onAddWeight: (Float) -> Unit,
+    onAddWeight: (Float, String) -> Unit,
     onEditWeightEntry: (WeightEntry, Float) -> Unit,
     onDeleteWeightEntry: (WeightEntry) -> Unit,
     feedbackMessage: String? = null,
@@ -342,9 +342,10 @@ fun WeightHistoryScreen(
     if (showAddWeightDialog) {
         LogWeightDialog(
             initialWeight = latestWeightKg,
+            todayIso = todayIso,
             onDismiss = { showAddWeightDialog = false },
-            onSave = { weight ->
-                onAddWeight(weight)
+            onSave = { weight, dateIso ->
+                onAddWeight(weight, dateIso)
                 showAddWeightDialog = false
             },
         )

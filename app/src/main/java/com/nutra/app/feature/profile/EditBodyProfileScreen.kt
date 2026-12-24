@@ -121,6 +121,8 @@ fun EditBodyProfileScreen(
     var targetWeight by rememberSaveable { mutableFloatStateOf(profile.targetWeightKg) }
     var activity by rememberSaveable { mutableStateOf(profile.activityLevel) }
     var goalType by rememberSaveable { mutableStateOf(profile.goalType) }
+    var initialGoalType by rememberSaveable { mutableStateOf(profile.goalType) }
+    var initialActivityLevel by rememberSaveable { mutableStateOf(profile.activityLevel) }
     // Default false so editing height/weight does not unexpectedly wipe custom macro goals
     var recalculateGoals by rememberSaveable { mutableStateOf(false) }
     var activeBodyField by remember { mutableStateOf<BodyMetricField?>(null) }
@@ -130,7 +132,7 @@ fun EditBodyProfileScreen(
     val isAdolescent = age < BodyMetricBounds.ADULT_MIN_AGE
     val effectiveGoalType = if (isAdolescent) GoalType.MAINTAIN else goalType
     val goalOrActivityChangedWithoutRecalc = !recalculateGoals && !isAdolescent && (
-        effectiveGoalType != profile.goalType || activity != profile.activityLevel
+        effectiveGoalType != initialGoalType || activity != initialActivityLevel
         )
 
     // Debounce rapid hold-to-repeat stepper ticks so DataStore/Room aren't flooded,
@@ -185,6 +187,10 @@ fun EditBodyProfileScreen(
     ) {
         val safeGoal = if (nextAge < BodyMetricBounds.ADULT_MIN_AGE) GoalType.MAINTAIN else nextGoalType
         val effectiveTarget = if (safeGoal == GoalType.MAINTAIN) nextCurrentWeight else nextTargetWeight
+        if (shouldRecalculate) {
+            initialGoalType = safeGoal
+            initialActivityLevel = nextActivity
+        }
         commitSeq++
         pendingCommit = PendingBodyCommit(
             sex = nextSex,

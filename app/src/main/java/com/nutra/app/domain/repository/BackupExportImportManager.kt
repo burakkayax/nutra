@@ -10,6 +10,7 @@ import com.nutra.app.core.database.MealLogEntity
 import com.nutra.app.core.database.MetabolismSnapshotEntity
 import com.nutra.app.core.database.NutraDao
 import com.nutra.app.core.database.NutraDatabase
+import com.nutra.app.core.database.SavedMealTemplateEntity
 import com.nutra.app.core.database.SupplementDefinitionEntity
 import com.nutra.app.core.database.SupplementLogEntity
 import com.nutra.app.core.database.TurkishFoodSeedCatalog
@@ -36,6 +37,7 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.time.Clock
 import java.time.LocalDate
 import java.util.UUID
 
@@ -49,6 +51,7 @@ internal class BackupExportImportManager(
     private val preferencesDataStore: UserPreferencesDataStore,
     private val storageMutex: Mutex,
     private val ensureCatalogSeeded: suspend () -> Unit,
+    private val clock: Clock = Clock.systemDefaultZone(),
 ) {
     private val backupJson by lazy {
         Json {
@@ -71,6 +74,7 @@ internal class BackupExportImportManager(
         val supplementLogs: List<SupplementLogEntity>,
         val bloodLabSessions: List<BloodLabSessionEntity>,
         val bloodLabMeasurements: List<BloodLabMeasurementEntity>,
+        val savedMealTemplates: List<SavedMealTemplateEntity>,
     )
 
     private suspend fun captureRoomSnapshot(): RoomBackupSnapshot = database.withTransaction {
@@ -88,6 +92,7 @@ internal class BackupExportImportManager(
             supplementLogs = nutraDao.getAllSupplementLogsSnapshot(),
             bloodLabSessions = nutraDao.getAllBloodLabSessionsSnapshot(),
             bloodLabMeasurements = nutraDao.getAllBloodLabMeasurementsSnapshot(),
+            savedMealTemplates = nutraDao.getAllSavedMealTemplatesSnapshot(),
         )
     }
 
@@ -141,6 +146,10 @@ internal class BackupExportImportManager(
             if (snapshot.bloodLabMeasurements.isNotEmpty()) {
                 nutraDao.insertBloodLabMeasurements(snapshot.bloodLabMeasurements)
             }
+            nutraDao.deleteAllSavedMealTemplates()
+            if (snapshot.savedMealTemplates.isNotEmpty()) {
+                nutraDao.insertSavedMealTemplates(snapshot.savedMealTemplates)
+            }
         }
     }
 
@@ -154,8 +163,10 @@ internal class BackupExportImportManager(
             val weightEntries = nutraDao.getAllWeightLogsSnapshot().map { it.toDomain() }
             val goalHistory = nutraDao.getAllGoalHistorySnapshot().map { it.toDomain() }
             val foodFeedback = nutraDao.getAllFoodFeedbackSnapshot().map { it.toDomain() }
+            val metabolismSnapshots = nutraDao.getAllMetabolismSnapshotsSnapshot().map { it.toDomain() }
             val supplementDefs = nutraDao.getAllSupplementDefinitionsSnapshot().map { it.toDomain() }
             val supplementLogs = nutraDao.getAllSupplementLogsSnapshot().map { it.toDomain() }
+            val savedMealTemplates = nutraDao.getAllSavedMealTemplatesSnapshot().map { it.toDomain() }
             val bloodLabBundles = if (includeBloodLabs) {
                 val sessions = nutraDao.getAllBloodLabSessionsSnapshot().map { it.toDomain() }
                 val measurementsBySession = HashMap<Long, MutableList<BloodLabMeasurement>>()
@@ -174,7 +185,7 @@ internal class BackupExportImportManager(
             }
             NutraBackupPayload(
                 version = SUPPORTED_BACKUP_VERSION,
-                exportedAtDateIso = LocalDate.now().toString(),
+                exportedAtDateIso = LocalDate.now(clock).toString(),
                 userProfile = profile,
                 customFoods = customFoods,
                 mealLogs = mealLogs,
@@ -186,6 +197,8 @@ internal class BackupExportImportManager(
                 supplementLogs = supplementLogs,
                 bloodLabSessions = bloodLabBundles,
                 includesBloodLabs = includeBloodLabs && bloodLabBundles.isNotEmpty(),
+                metabolismSnapshots = metabolismSnapshots,
+                savedMealTemplates = savedMealTemplates,
             )
         }
     }
@@ -195,17 +208,23 @@ internal class BackupExportImportManager(
         outputStream: OutputStream,
         includeBloodLabs: Boolean = true,
     ): AppResult<Unit> = withContext(Dispatchers.IO) {
-        storageMutex.withLock {
-            try {
-                val snapshot = buildBackupPayloadLocked(includeBloodLabs = includeBloodLabs)
-                backupJson.encodeToStream(snapshot, outputStream)
-                outputStream.flush()
-                AppResult.Success(Unit)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                AppResult.Error("Yedek dosyası yazılamadı. Depolama iznini kontrol edip tekrar dene.", e)
+        try {
+            val snapshot = storageMutex.withLock {
+                buildBackupPayloadLocked(includeBloodLabs = includeBloodLabs)
             }
+            val baos = ByteArrayOutputStream(64 * 1024)
+            backupJson.encodeToStream(snapshot, baos)
+            val bytes = baos.toByteArray()
+            if (bytes.size > MAX_BACKUP_BYTES) {
+                return@withContext AppResult.Error("Oluşturulan yedek izin verilen 20 MB sınırını aşıyor.")
+            }
+            outputStream.write(bytes)
+            outputStream.flush()
+            AppResult.Success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppResult.Error("Yedek dosyası yazılamadı. Depolama iznini kontrol edip tekrar dene.", e)
         }
     }
 
@@ -325,7 +344,11 @@ internal class BackupExportImportManager(
                         } else {
                             val uid = rawItem.customUid?.takeIf { it.isNotBlank() }
                                 ?: "CUSTOM_${UUID.randomUUID()}"
-                            val existingCustomMatch = restoredCustomByUid[uid] ?: restoredCustomByName[normName]
+                            val existingCustomMatch = if (!rawItem.customUid.isNullOrBlank()) {
+                                restoredCustomByUid[uid]
+                            } else {
+                                restoredCustomByUid[uid] ?: restoredCustomByName[normName]
+                            }
                             val sanitizedCustom = sanitizeImportedCustomFood(rawItem, uid, normName, normSearch)
                             if (existingCustomMatch != null) {
                                 val updatedEntity = FoodItemEntity.fromDomain(
@@ -446,12 +469,25 @@ internal class BackupExportImportManager(
                     }
 
                     nutraDao.deleteAllMetabolismSnapshots()
+                    val validMetabolismSnapshots = payload.metabolismSnapshots
+                        .filter {
+                            isValidBackupIsoDate(it.dateIso) &&
+                                it.estimatedTdeeKcal in 1000..6000 &&
+                                it.trendWeightKg.isFinite() &&
+                                it.trendWeightKg in 30f..300f
+                        }
+                        .distinctBy { it.dateIso }
+                        .map { MetabolismSnapshotEntity.fromDomain(it) }
+                    if (validMetabolismSnapshots.isNotEmpty()) {
+                        nutraDao.upsertMetabolismSnapshots(validMetabolismSnapshots)
+                    }
 
-                    // Restore Supplements (remap definition IDs cleanly via UID)
+                    // Restore Supplements (remap definition IDs and UIDs cleanly so unique (dateIso, definitionUid) never collides)
                     nutraDao.deleteAllSupplementLogs()
                     nutraDao.deleteAllSupplementDefinitions()
                     val suppDefIdByOldId = HashMap<Long, Long>()
                     val suppDefIdByUid = HashMap<String, Long>()
+                    val suppDefUidByNewId = HashMap<Long, String>()
                     val seenSuppUids = HashSet<String>()
                     for ((idx, rawDef) in payload.supplementDefinitions.withIndex()) {
                         if (!isValidBackupSupplementDefinition(rawDef)) continue
@@ -463,7 +499,7 @@ internal class BackupExportImportManager(
                             .map {
                                 SupplementNutrientAmount(
                                     type = it.type,
-                                    amount = it.amount.coerceAtMost(it.type.maxCustomGoal * 10f),
+                                    amount = it.amount.coerceAtMost(it.type.maxSupplementDose),
                                 )
                             }
                         if (cleanNutrients.isEmpty()) continue
@@ -481,24 +517,34 @@ internal class BackupExportImportManager(
                         )
                         if (rawDef.id > 0L) suppDefIdByOldId[rawDef.id] = newId
                         suppDefIdByUid[uid] = newId
-                        if (rawDef.uid.isNotBlank()) suppDefIdByUid[rawDef.uid] = newId
+                        suppDefUidByNewId[newId] = uid
+                        if (rawDef.uid.isNotBlank()) suppDefIdByUid.putIfAbsent(rawDef.uid, newId)
                     }
 
                     val suppLogEntities = ArrayList<SupplementLogEntity>()
-                    val seenDateDefPairs = HashSet<Pair<String, Long>>()
+                    val seenDateUidPairs = HashSet<Pair<String, String>>()
+                    val orphanDefIdByKey = HashMap<String, Long>()
+                    var nextOrphanDefId = -1L
                     for (rawLog in payload.supplementLogs) {
                         if (!isValidBackupSupplementLog(rawLog)) continue
-                        val remappedDefId = rawLog.definitionUid.takeIf { it.isNotBlank() }?.let { suppDefIdByUid[it] }
+                        val mappedActiveId = rawLog.definitionUid.takeIf { it.isNotBlank() }?.let { suppDefIdByUid[it] }
                             ?: suppDefIdByOldId[rawLog.definitionId]
-                            ?: rawLog.definitionId.takeIf { it > 0L }
-                            ?: continue
-                        if (!seenDateDefPairs.add(rawLog.dateIso to remappedDefId)) continue
+                        val remappedDefId = mappedActiveId ?: run {
+                            val orphanKey = rawLog.definitionUid.ifBlank { "LEGACY_${rawLog.definitionId}" }
+                            orphanDefIdByKey.getOrPut(orphanKey) { nextOrphanDefId-- }
+                        }
+                        val resolvedUid = if (mappedActiveId != null) {
+                            suppDefUidByNewId[mappedActiveId] ?: rawLog.definitionUid.ifBlank { "SUPP_$mappedActiveId" }
+                        } else {
+                            rawLog.definitionUid.ifBlank { "ORPHAN_$remappedDefId" }
+                        }
+                        if (!seenDateUidPairs.add(rawLog.dateIso to resolvedUid)) continue
                         val cleanNutrients = rawLog.nutrients
                             .filter { it.type.trackInSupplements && it.amount.isFinite() && it.amount > 0f }
                             .map {
                                 SupplementNutrientAmount(
                                     type = it.type,
-                                    amount = it.amount.coerceAtMost(it.type.maxCustomGoal * 10f),
+                                    amount = it.amount.coerceAtMost(it.type.maxSupplementDose),
                                 )
                             }
                         if (cleanNutrients.isEmpty()) continue
@@ -507,9 +553,11 @@ internal class BackupExportImportManager(
                                 rawLog.copy(
                                     id = 0L,
                                     definitionId = remappedDefId,
+                                    definitionUid = resolvedUid,
                                     supplementName = rawLog.supplementName.trim().take(60),
                                     nutrients = cleanNutrients,
                                     timestampMillis = rawLog.timestampMillis.coerceAtLeast(0L),
+                                    doseCount = rawLog.doseCount.takeIf { it.isFinite() && it > 0f } ?: 1f,
                                 ),
                             ),
                         )
@@ -518,52 +566,86 @@ internal class BackupExportImportManager(
                         nutraDao.insertSupplementLogs(suppLogEntities)
                     }
 
-                    // Restore Blood Lab Sessions & Measurements
-                    nutraDao.deleteAllBloodLabMeasurements()
-                    nutraDao.deleteAllBloodLabSessions()
-                    val seenLabUids = HashSet<String>()
-                    for (bundle in payload.bloodLabSessions) {
-                        if (!isValidBackupBloodLabSession(bundle)) continue
-                        val s = bundle.session
-                        val uid = s.uid.takeIf { it.isNotBlank() && it !in seenLabUids }
-                            ?: "LAB_${UUID.randomUUID()}"
-                        seenLabUids.add(uid)
-                        val newSessionId = nutraDao.insertBloodLabSession(
-                            BloodLabSessionEntity(
-                                id = 0L,
-                                uid = uid,
-                                dateIso = s.dateIso,
-                                labName = s.labName?.trim()?.take(80)?.takeIf { it.isNotEmpty() },
-                                note = s.note?.trim()?.take(240)?.takeIf { it.isNotEmpty() },
-                                createdAtMillis = s.createdAtMillis.coerceAtLeast(0L),
-                            ),
-                        )
-                        val seenTypesInSession = HashSet<String>()
-                        val measurementEntities = bundle.measurements
-                            .filter(::isValidBackupBloodLabMeasurement)
-                            .mapNotNull { m ->
-                                if (!seenTypesInSession.add(m.biomarkerType.name)) return@mapNotNull null
-                                val type = m.biomarkerType
-                                val safeUnit = if (m.displayUnit in type.supportedUnits) m.displayUnit else type.canonicalUnit
-                                val safeVal = m.canonicalValue.coerceIn(type.minPlausibleCanonical, type.maxPlausibleCanonical)
-                                val minC = m.customRefMinCanonical?.takeIf { it.isFinite() && it >= 0f }
-                                val maxC = m.customRefMaxCanonical?.takeIf { it.isFinite() && it > 0f }
-                                val validRange = minC != null && maxC != null && maxC > minC
-                                BloodLabMeasurementEntity.fromDomain(
-                                    m.copy(
-                                        id = 0L,
-                                        sessionId = newSessionId,
-                                        dateIso = s.dateIso,
-                                        canonicalValue = safeVal,
-                                        displayUnit = safeUnit,
-                                        customRefMinCanonical = if (validRange) minC else null,
-                                        customRefMaxCanonical = if (validRange) maxC else null,
-                                        timestampMillis = m.timestampMillis.coerceAtLeast(0L),
-                                    ),
-                                )
+                    // Restore Saved Meal Templates
+                    nutraDao.deleteAllSavedMealTemplates()
+                    val seenTemplateUids = HashSet<String>()
+                    val templateEntities = payload.savedMealTemplates
+                        .filter { it.name.isNotBlank() && it.items.isNotEmpty() }
+                        .map { t ->
+                            val uid = t.uid.takeIf { it.isNotBlank() && it !in seenTemplateUids }
+                                ?: "TPL_${UUID.randomUUID()}"
+                            seenTemplateUids.add(uid)
+                            val remappedItems = t.items.map { item ->
+                                val normItemName = TurkishTextNormalizer.normalize(item.foodName)
+                                val mappedFoodId = item.foodId?.let { importedFoodIdMap[it] } ?: nameToTargetId[normItemName]
+                                item.copy(foodId = mappedFoodId)
                             }
-                        if (measurementEntities.isNotEmpty()) {
-                            nutraDao.insertBloodLabMeasurements(measurementEntities)
+                            SavedMealTemplateEntity.fromDomain(
+                                t.copy(
+                                    id = 0L,
+                                    uid = uid,
+                                    name = t.name.trim().take(60),
+                                    items = remappedItems,
+                                    totalCalories = remappedItems.sumOf { it.calories.coerceAtLeast(0) },
+                                    createdAtMillis = t.createdAtMillis.coerceAtLeast(0L),
+                                    updatedAtMillis = t.updatedAtMillis.coerceAtLeast(0L),
+                                ),
+                            )
+                        }
+                    if (templateEntities.isNotEmpty()) {
+                        nutraDao.insertSavedMealTemplates(templateEntities)
+                    }
+
+                    // Restore Blood Lab Sessions & Measurements only when included in backup payload
+                    // so privacy-safe exports (includesBloodLabs=false) or v1/v2 backups never wipe local labs.
+                    if (payload.includesBloodLabs || payload.bloodLabSessions.isNotEmpty()) {
+                        nutraDao.deleteAllBloodLabMeasurements()
+                        nutraDao.deleteAllBloodLabSessions()
+                        val seenLabUids = HashSet<String>()
+                        for (bundle in payload.bloodLabSessions) {
+                            if (!isValidBackupBloodLabSession(bundle)) continue
+                            val s = bundle.session
+                            val uid = s.uid.takeIf { it.isNotBlank() && it !in seenLabUids }
+                                ?: "LAB_${UUID.randomUUID()}"
+                            seenLabUids.add(uid)
+                            val newSessionId = nutraDao.insertBloodLabSession(
+                                BloodLabSessionEntity(
+                                    id = 0L,
+                                    uid = uid,
+                                    dateIso = s.dateIso,
+                                    labName = s.labName?.trim()?.take(80)?.takeIf { it.isNotEmpty() },
+                                    note = s.note?.trim()?.take(240)?.takeIf { it.isNotEmpty() },
+                                    createdAtMillis = s.createdAtMillis.coerceAtLeast(0L),
+                                    fastingState = s.fastingState.name,
+                                ),
+                            )
+                            val seenTypesInSession = HashSet<String>()
+                            val measurementEntities = bundle.measurements
+                                .filter(::isValidBackupBloodLabMeasurement)
+                                .mapNotNull { m ->
+                                    if (!seenTypesInSession.add(m.biomarkerType.name)) return@mapNotNull null
+                                    val type = m.biomarkerType
+                                    val safeUnit = if (m.displayUnit in type.supportedUnits) m.displayUnit else type.canonicalUnit
+                                    val safeVal = m.canonicalValue.coerceIn(type.minPlausibleCanonical, type.maxPlausibleCanonical)
+                                    val minC = m.customRefMinCanonical?.takeIf { it.isFinite() && it >= 0f }
+                                    val maxC = m.customRefMaxCanonical?.takeIf { it.isFinite() && it > 0f }
+                                    val validRange = minC != null && maxC != null && maxC > minC
+                                    BloodLabMeasurementEntity.fromDomain(
+                                        m.copy(
+                                            id = 0L,
+                                            sessionId = newSessionId,
+                                            dateIso = s.dateIso,
+                                            canonicalValue = safeVal,
+                                            displayUnit = safeUnit,
+                                            customRefMinCanonical = if (validRange) minC else null,
+                                            customRefMaxCanonical = if (validRange) maxC else null,
+                                            timestampMillis = m.timestampMillis.coerceAtLeast(0L),
+                                        ),
+                                    )
+                                }
+                            if (measurementEntities.isNotEmpty()) {
+                                nutraDao.insertBloodLabMeasurements(measurementEntities)
+                            }
                         }
                     }
                 }

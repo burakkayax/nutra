@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Icon
@@ -24,8 +25,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nutra.app.core.common.NutraFormatters
@@ -45,6 +44,7 @@ internal fun SupplementTrackerCard(
     items: ImmutableList<DailySupplementChecklistItem>,
     onToggleSupplement: (SupplementDefinition) -> Unit,
     onManageSupplements: () -> Unit,
+    onSetSupplementDose: ((SupplementDefinition, Float) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     if (items.isEmpty()) return
@@ -99,11 +99,14 @@ internal fun SupplementTrackerCard(
         ) {
             items.forEach { item ->
                 val taken = item.isTakenToday
+                val doseCount = item.doseCount.takeIf { it.isFinite() && it > 0f } ?: 1f
+                val effectiveDose = if (taken) doseCount else 1f
                 val dosePreview = item.definition.nutrients.take(2).joinToString(" · ") { n ->
+                    val scaled = n.amount * effectiveDose
                     if (item.definition.nutrients.size == 1) {
-                        NutraFormatters.formatNutrientAmount(n.amount, n.type.unit)
+                        NutraFormatters.formatNutrientAmount(scaled, n.type.unit)
                     } else {
-                        "${n.type.shortTitle} ${NutraFormatters.formatNutrientAmount(n.amount, n.type.unit)}"
+                        "${n.type.shortTitle} ${NutraFormatters.formatNutrientAmount(scaled, n.type.unit)}"
                     }
                 }
                 val bg = if (taken) colors.accentSoft else colors.surfaceMuted
@@ -111,44 +114,79 @@ internal fun SupplementTrackerCard(
                 val subFg = if (taken) colors.onAccentSoft.copy(alpha = 0.8f) else colors.textSecondary
 
                 Row(
-                    modifier = Modifier
-                        .heightIn(min = 44.dp)
-                        .clip(NutraTheme.shapes.pill)
-                        .background(bg)
-                        .semantics { selected = taken }
-                        .clickable(role = Role.Checkbox) {
-                            haptic.performHapticFeedback(
-                                if (taken) HapticFeedbackType.TextHandleMove else HapticFeedbackType.Confirm,
-                            )
-                            onToggleSupplement(item.definition)
-                        }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    if (taken) {
-                        Icon(
-                            imageVector = Icons.Rounded.Check,
-                            contentDescription = null,
-                            tint = fg,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                    Text(
-                        text = item.definition.name,
-                        style = NutraTheme.typography.labelSmall,
-                        color = fg,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (dosePreview.isNotBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(NutraTheme.shapes.pill)
+                            .background(bg)
+                            .toggleable(
+                                value = taken,
+                                role = Role.Checkbox,
+                                onValueChange = {
+                                    haptic.performHapticFeedback(
+                                        if (taken) HapticFeedbackType.TextHandleMove else HapticFeedbackType.Confirm,
+                                    )
+                                    onToggleSupplement(item.definition)
+                                },
+                            )
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (taken) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = fg,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
                         Text(
-                            text = dosePreview,
-                            style = NutraTheme.typography.caption,
-                            color = subFg,
+                            text = item.definition.name,
+                            style = NutraTheme.typography.labelSmall,
+                            color = fg,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        if (dosePreview.isNotBlank()) {
+                            Text(
+                                text = dosePreview,
+                                style = NutraTheme.typography.caption,
+                                color = subFg,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
+                    if (taken && onSetSupplementDose != null) {
+                        val nextDose = if (doseCount >= 1.9f) 1f else 2f
+                        val label = "${NutraFormatters.formatMultiplier(doseCount)}x"
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .heightIn(min = 48.dp)
+                                .clip(NutraTheme.shapes.pill)
+                                .background(if (doseCount >= 1.9f) colors.ink else colors.surfaceMuted)
+                                .clickable(
+                                    role = Role.Button,
+                                    onClickLabel = "${item.definition.name} dozunu ${NutraFormatters.formatMultiplier(nextDose)}x yap",
+                                ) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSetSupplementDose(item.definition, nextDose)
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = label,
+                                style = NutraTheme.typography.labelSmall,
+                                color = if (doseCount >= 1.9f) colors.onInk else colors.textPrimary,
+                            )
+                        }
                     }
                 }
             }

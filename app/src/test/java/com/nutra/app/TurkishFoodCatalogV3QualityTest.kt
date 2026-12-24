@@ -26,7 +26,7 @@ class TurkishFoodCatalogV3QualityTest {
 
         assertEquals(TurkishFoodSeedCatalog.CURRENT_CATALOG_VERSION, root.getValue("catalogVersion").jsonPrimitive.int)
         val foods = root.getValue("foods").jsonArray
-        assertEquals(621, foods.size)
+        assertEquals(TurkishFoodSeedCatalog.EXPECTED_CATALOG_SIZE, foods.size)
 
         for (elem in foods) {
             val obj = elem.jsonObject
@@ -38,7 +38,7 @@ class TurkishFoodCatalogV3QualityTest {
     @Test
     fun all621Foods_satisfyV3PortionUnitTypoAllergenAndTurKompEnergyInvariants() {
         val foods = TurkishFoodSeedCatalog.initialFoods
-        assertEquals(621, foods.size)
+        assertEquals(TurkishFoodSeedCatalog.EXPECTED_CATALOG_SIZE, foods.size)
 
         val byCode = foods.associateBy { it.catalogCode }
         var barcodeCount = 0
@@ -106,8 +106,8 @@ class TurkishFoodCatalogV3QualityTest {
         }
 
         assertEquals(100, barcodeCount)
-        assertEquals(410, genericCount)
-        assertEquals("All 410 generic Turkish foods must include Mg, Zn, and B12 in catalog v4", 410, genericWithMgZnB12)
+        assertEquals(423, genericCount)
+        assertEquals("All 423 generic Turkish foods must include Mg, Zn, and B12 in catalog v5", 423, genericWithMgZnB12)
 
         // Spot-check critical v4 micronutrients
         val pumpkinSeed = byCode.getValue("TR0327")

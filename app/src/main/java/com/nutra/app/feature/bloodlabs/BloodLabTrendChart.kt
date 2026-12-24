@@ -5,22 +5,27 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.nutra.app.core.common.NutraFormatters
 import com.nutra.app.core.designsystem.NutraBadge
@@ -128,22 +133,49 @@ internal fun BloodLabTrendChart(
             val dataMax = points.maxOf { it.displayValue }
             val rawMin = minOf(dataMin, refMinDisp)
             val rawMax = maxOf(dataMax, refMaxDisp)
-            val pad = ((rawMax - rawMin) * 0.16f).coerceAtLeast(1f)
+            val rangeSpan = (rawMax - rawMin).coerceAtLeast(0.05f)
+            val pad = rangeSpan * 0.20f
             val yMin = (rawMin - pad).coerceAtLeast(0f)
             val yMax = rawMax + pad
             val ySpan = (yMax - yMin).coerceAtLeast(0.01f)
 
             val padH = 16.dp
             val padV = 16.dp
+            val padHPx = with(LocalDensity.current) { padH.toPx() }
 
-            Canvas(
+            Spacer(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(176.dp)
+                    .semantics {
+                        val activeIdx = scrubbedIndexState.value ?: points.lastIndex
+                        val pt = points[activeIdx]
+                        contentDescription = "${summary.type.title} trend grafiği. ${NutraFormatters.formatFullDate(pt.dateIso)}: ${NutraFormatters.formatBiomarkerValue(pt.displayValue)} ${displayUnit.label}, ${pt.status.label}."
+                        customActions = buildList {
+                            if (activeIdx > 0) {
+                                add(CustomAccessibilityAction("Önceki ölçümü incele") {
+                                    scrubbedIndexState.value = activeIdx - 1
+                                    true
+                                })
+                            }
+                            if (activeIdx < points.lastIndex) {
+                                add(CustomAccessibilityAction("Sonraki ölçümü incele") {
+                                    scrubbedIndexState.value = activeIdx + 1
+                                    true
+                                })
+                            }
+                            if (scrubbedIndexState.value != null) {
+                                add(CustomAccessibilityAction("Son ölçüme dön") {
+                                    scrubbedIndexState.value = null
+                                    true
+                                })
+                            }
+                        }
+                    }
                     .nutraChartScrub(
                         scrubbedIndexState = scrubbedIndexState,
                         resolveIndex = { touchX, widthPx ->
-                            val usableW = (widthPx - 32f).coerceAtLeast(1f)
+                            val usableW = (widthPx - padHPx * 2f).coerceAtLeast(1f)
                             var bestIdx = 0
                             var bestDist = Float.MAX_VALUE
                             for (i in points.indices) {
@@ -152,7 +184,7 @@ internal fun BloodLabTrendChart(
                                 } else {
                                     (points[i].epochDay - minEpoch) / epochSpan
                                 }
-                                val px = 16f + xFrac * usableW
+                                val px = padHPx + xFrac * usableW
                                 val dist = abs(touchX - px)
                                 if (dist < bestDist) {
                                     bestDist = dist
@@ -162,88 +194,94 @@ internal fun BloodLabTrendChart(
                             bestIdx
                         },
                         onScrub = { scrubbedIndexState.value = it },
-                    ),
-            ) {
-                val left = padH.toPx()
-                val right = size.width - padH.toPx()
-                val top = padV.toPx()
-                val bottom = size.height - padV.toPx()
-                val plotW = (right - left).coerceAtLeast(1f)
-                val plotH = (bottom - top).coerceAtLeast(1f)
-
-                fun yFor(v: Float): Float = bottom - ((v - yMin) / ySpan).coerceIn(0f, 1f) * plotH
-                fun xFor(index: Int): Float {
-                    val xFrac = if (maxEpoch == minEpoch) {
-                        index.toFloat() / (points.size - 1).coerceAtLeast(1)
-                    } else {
-                        (points[index].epochDay - minEpoch) / epochSpan
-                    }
-                    return left + xFrac * plotW
-                }
-
-                // Translucent reference band
-                val refTopY = yFor(refMaxDisp)
-                val refBottomY = yFor(refMinDisp)
-                drawRoundRect(
-                    color = colors.accent.copy(alpha = if (colors.isDark) 0.14f else 0.10f),
-                    topLeft = Offset(left, refTopY),
-                    size = Size(plotW, (refBottomY - refTopY).coerceAtLeast(2f)),
-                    cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx()),
-                )
-
-                // Dashed reference boundaries
-                drawLine(
-                    color = colors.accent.copy(alpha = 0.40f),
-                    start = Offset(left, refTopY),
-                    end = Offset(right, refTopY),
-                    strokeWidth = 1.dp.toPx(),
-                    pathEffect = NutraChartPrimitives.TargetDashEffect,
-                )
-                drawLine(
-                    color = colors.accent.copy(alpha = 0.40f),
-                    start = Offset(left, refBottomY),
-                    end = Offset(right, refBottomY),
-                    strokeWidth = 1.dp.toPx(),
-                    pathEffect = NutraChartPrimitives.TargetDashEffect,
-                )
-
-                val offsets = points.indices.map { i -> Offset(xFor(i), yFor(points[i].displayValue)) }
-                val path = NutraChartPrimitives.buildMonotoneCubicPath(offsets)
-                drawPath(
-                    path = path,
-                    color = colors.ink,
-                    style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round),
-                )
-
-                // Scrub cursor line
-                val scrubbedIdx = scrubbedIndexState.value
-                if (scrubbedIdx != null && scrubbedIdx in offsets.indices) {
-                    val pt = offsets[scrubbedIdx]
-                    drawLine(
-                        color = colors.textTertiary.copy(alpha = 0.5f),
-                        start = Offset(pt.x, top),
-                        end = Offset(pt.x, bottom),
-                        strokeWidth = 1.dp.toPx(),
-                        pathEffect = NutraChartPrimitives.CursorDashEffect,
                     )
-                }
+                    .drawWithCache {
+                        val left = padH.toPx()
+                        val right = size.width - padH.toPx()
+                        val top = padV.toPx()
+                        val bottom = size.height - padV.toPx()
+                        val plotW = (right - left).coerceAtLeast(1f)
+                        val plotH = (bottom - top).coerceAtLeast(1f)
 
-                // Data dots
-                offsets.forEachIndexed { idx, offset ->
-                    val isSelected = idx == (scrubbedIdx ?: offsets.lastIndex)
-                    val ptColor = if (points[idx].status == BloodLabStatus.IN_REF) colors.accent else colors.warning
-                    drawCircle(
-                        color = colors.surface,
-                        radius = if (isSelected) 6.5.dp.toPx() else 4.5.dp.toPx(),
-                        center = offset,
-                    )
-                    drawCircle(
-                        color = ptColor,
-                        radius = if (isSelected) 4.8.dp.toPx() else 3.2.dp.toPx(),
-                        center = offset,
-                    )
-                }
-            }
+                        fun yFor(v: Float): Float = bottom - ((v - yMin) / ySpan).coerceIn(0f, 1f) * plotH
+                        fun xFor(index: Int): Float {
+                            val xFrac = if (maxEpoch == minEpoch) {
+                                index.toFloat() / (points.size - 1).coerceAtLeast(1)
+                            } else {
+                                (points[index].epochDay - minEpoch) / epochSpan
+                            }
+                            return left + xFrac * plotW
+                        }
+
+                        val refTopY = yFor(refMaxDisp)
+                        val refBottomY = yFor(refMinDisp)
+                        val refCorner = CornerRadius(6.dp.toPx(), 6.dp.toPx())
+                        val bandColor = colors.accent.copy(alpha = if (colors.isDark) 0.14f else 0.10f)
+                        val refLineColor = colors.accent.copy(alpha = 0.40f)
+                        val lineStrokeWidth = 1.dp.toPx()
+                        val offsets = points.indices.map { i -> Offset(xFor(i), yFor(points[i].displayValue)) }
+                        val path = NutraChartPrimitives.buildMonotoneCubicPath(offsets)
+                        val trendStroke = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
+                        val cursorColor = colors.textTertiary.copy(alpha = 0.5f)
+                        val selectedOuterR = 6.5.dp.toPx()
+                        val normalOuterR = 4.5.dp.toPx()
+                        val selectedInnerR = 4.8.dp.toPx()
+                        val normalInnerR = 3.2.dp.toPx()
+
+                        onDrawBehind {
+                            drawRoundRect(
+                                color = bandColor,
+                                topLeft = Offset(left, refTopY),
+                                size = Size(plotW, (refBottomY - refTopY).coerceAtLeast(2f)),
+                                cornerRadius = refCorner,
+                            )
+                            drawLine(
+                                color = refLineColor,
+                                start = Offset(left, refTopY),
+                                end = Offset(right, refTopY),
+                                strokeWidth = lineStrokeWidth,
+                                pathEffect = NutraChartPrimitives.TargetDashEffect,
+                            )
+                            drawLine(
+                                color = refLineColor,
+                                start = Offset(left, refBottomY),
+                                end = Offset(right, refBottomY),
+                                strokeWidth = lineStrokeWidth,
+                                pathEffect = NutraChartPrimitives.TargetDashEffect,
+                            )
+                            drawPath(
+                                path = path,
+                                color = colors.ink,
+                                style = trendStroke,
+                            )
+                            val scrubbedIdx = scrubbedIndexState.value
+                            if (scrubbedIdx != null && scrubbedIdx in offsets.indices) {
+                                val pt = offsets[scrubbedIdx]
+                                drawLine(
+                                    color = cursorColor,
+                                    start = Offset(pt.x, top),
+                                    end = Offset(pt.x, bottom),
+                                    strokeWidth = lineStrokeWidth,
+                                    pathEffect = NutraChartPrimitives.CursorDashEffect,
+                                )
+                            }
+                            offsets.forEachIndexed { idx, offset ->
+                                val isSelected = idx == (scrubbedIdx ?: offsets.lastIndex)
+                                val ptColor = if (points[idx].status == BloodLabStatus.IN_REF) colors.accent else colors.warning
+                                drawCircle(
+                                    color = colors.surface,
+                                    radius = if (isSelected) selectedOuterR else normalOuterR,
+                                    center = offset,
+                                )
+                                drawCircle(
+                                    color = ptColor,
+                                    radius = if (isSelected) selectedInnerR else normalInnerR,
+                                    center = offset,
+                                )
+                            }
+                        }
+                    },
+            )
         }
 
         Row(
@@ -277,7 +315,7 @@ private fun SingleMeasurementReferenceGauge(
     val colors = NutraTheme.colors
     val lowBound = minOf(value, refMin) * 0.7f
     val highBound = maxOf(value, refMax) * 1.25f
-    val span = (highBound - lowBound).coerceAtLeast(1f)
+    val span = (highBound - lowBound).coerceAtLeast(0.05f)
     val refStartFrac = ((refMin - lowBound) / span).coerceIn(0.05f, 0.90f)
     val refEndFrac = ((refMax - lowBound) / span).coerceIn(refStartFrac + 0.05f, 0.95f)
     val valFrac = ((value - lowBound) / span).coerceIn(0.02f, 0.98f)

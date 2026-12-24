@@ -282,34 +282,54 @@ class PortionOptimizer @Inject constructor() {
             food.defaultUnitLabel == ServingUnitLabels.BASE_100G ||
             food.defaultUnitLabel == ServingUnitLabels.BASE_100ML
 
-        // Prefer natural household unit if a clean multiplier lands within tolerance AND strictly inside [minGrams, maxGrams].
+        // Prefer natural household unit (default or alternate) if a clean multiplier lands within tolerance AND strictly inside [minGrams, maxGrams].
         // When user explicitly adjusts grams manually (preferHouseholdSnap == false), only use a household unit if it matches nearly exactly (<= 1.5%)
         // so manual +/- clicks never snap back to the previous weight.
         val snapTolerance = if (preferHouseholdSnap) 0.08f else 0.015f
-        val paddedNormUnitLabel = " ${TurkishTextNormalizer.normalize(food.defaultUnitLabel)} "
-        val isIndivisiblePackaged = INDIVISIBLE_UNIT_WORD_TOKENS.any { paddedNormUnitLabel.contains(it) }
-        val allowedMultipliers = if (isIndivisiblePackaged) INDIVISIBLE_PACKAGED_MULTIPLIERS else CLEAN_UNIT_MULTIPLIERS
-        if (!isRawDefault && defGrams.isFinite() && defGrams >= 10f && defGrams <= 350f) {
-            var bestMult: Float? = null
-            var bestRelErr = Float.MAX_VALUE
+        val candidateUnits = buildList {
+            if (!isRawDefault && defGrams.isFinite() && defGrams in 10f..350f) {
+                add(food.defaultUnitLabel to defGrams)
+            }
+            for (alt in food.alternateUnits) {
+                val isRawAlt = ServingUnitLabels.isRawUnitLabel(alt.label) ||
+                    alt.label == ServingUnitLabels.BASE_100G ||
+                    alt.label == ServingUnitLabels.BASE_100ML
+                if (!isRawAlt && alt.grams.isFinite() && alt.grams in 10f..350f && alt.label != food.defaultUnitLabel) {
+                    add(alt.label to alt.grams)
+                }
+            }
+        }
+        var bestUnitLabel: String? = null
+        var bestUnitGrams = 0f
+        var bestMult = 0f
+        var bestScore = Float.MAX_VALUE
+        for ((unitIdx, unitPair) in candidateUnits.withIndex()) {
+            val (uLabel, uGrams) = unitPair
+            val paddedNormUnitLabel = " ${TurkishTextNormalizer.normalize(uLabel)} "
+            val isIndivisiblePackaged = INDIVISIBLE_UNIT_WORD_TOKENS.any { paddedNormUnitLabel.contains(it) }
+            val allowedMultipliers = if (isIndivisiblePackaged) INDIVISIBLE_PACKAGED_MULTIPLIERS else CLEAN_UNIT_MULTIPLIERS
             for (m in allowedMultipliers) {
-                val candG = defGrams * m
+                val candG = uGrams * m
                 if (candG < minGrams - 0.01f || candG > maxGrams + 0.01f) continue
                 val relErr = abs(candG - targetGrams) / targetGrams.coerceAtLeast(10f)
-                if (relErr <= snapTolerance && relErr < bestRelErr) {
-                    bestRelErr = relErr
+                // Prefer default unit gently on ties
+                val rankErr = relErr + if (unitIdx == 0) 0f else 0.008f
+                if (relErr <= snapTolerance && rankErr < bestScore) {
+                    bestScore = rankErr
+                    bestUnitLabel = uLabel
+                    bestUnitGrams = uGrams
                     bestMult = m
                 }
             }
-            if (bestMult != null) {
-                val total = (defGrams * bestMult).coerceIn(minGrams, maxGrams)
-                return UnitPresentation(
-                    unitLabel = food.defaultUnitLabel,
-                    unitGrams = defGrams,
-                    multiplier = bestMult,
-                    totalGrams = total,
-                )
-            }
+        }
+        if (bestUnitLabel != null) {
+            val total = (bestUnitGrams * bestMult).coerceIn(minGrams, maxGrams)
+            return UnitPresentation(
+                unitLabel = bestUnitLabel,
+                unitGrams = bestUnitGrams,
+                multiplier = bestMult,
+                totalGrams = total,
+            )
         }
 
         // Clean raw gram / ml representation (e.g., 150 g, 140 g, 200 ml) strictly inside [minGrams, maxGrams]

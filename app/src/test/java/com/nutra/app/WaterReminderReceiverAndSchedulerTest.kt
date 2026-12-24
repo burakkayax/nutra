@@ -110,16 +110,21 @@ class WaterReminderReceiverAndSchedulerTest {
         val alarmManager = app.getSystemService(AlarmManager::class.java)!!
         val shadowAlarm = shadowOf(alarmManager)
 
-        scheduler.sync(
-            WaterReminderSettings(
-                enabled = true,
-                intervalMinutes = 90,
-                startHour = 8,
-                startMinute = 0,
-                endHour = 22,
-                endMinute = 0,
-            ),
+        val enabledSettings = WaterReminderSettings(
+            enabled = true,
+            intervalMinutes = 90,
+            startHour = 8,
+            startMinute = 0,
+            endHour = 22,
+            endMinute = 0,
         )
+
+        // Without POST_NOTIFICATIONS permission, sync must NOT schedule any waking alarm
+        scheduler.sync(enabledSettings)
+        assertEquals("Revoked permission must not schedule waking alarms", 0, shadowAlarm.scheduledAlarms.size)
+
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        scheduler.sync(enabledSettings)
         assertEquals("Expected exactly 1 approximate scheduled alarm", 1, shadowAlarm.scheduledAlarms.size)
         @Suppress("DEPRECATION")
         val scheduledType = shadowAlarm.scheduledAlarms.first().type
@@ -190,7 +195,7 @@ class WaterReminderReceiverAndSchedulerTest {
     }
 
     @Test
-    fun scheduleCalculator_honors45MinDozeTrailingGraceAndApproximateTildeLabel() {
+    fun scheduleCalculator_honors10MinDozeTrailingGraceAndNextDayStart() {
         val settings = WaterReminderSettings(
             enabled = true,
             intervalMinutes = 90,
@@ -200,19 +205,71 @@ class WaterReminderReceiverAndSchedulerTest {
             endMinute = 0,
         )
         assertTrue(
-            "Doze-delayed alarm at 21:45 (within 45-min grace) must still be accepted",
-            WaterReminderScheduleCalculator.isWithinActiveWindow(LocalTime.of(21, 45), settings),
+            "Doze-delayed alarm at 21:10 (within 10-min grace) must still be accepted",
+            WaterReminderScheduleCalculator.isWithinActiveWindow(LocalTime.of(21, 10), settings),
         )
         assertFalse(
-            "Alarm at 21:46 (past 45-min grace) must be outside active window",
-            WaterReminderScheduleCalculator.isWithinActiveWindow(LocalTime.of(21, 46), settings),
+            "Alarm at 21:11 (past 10-min grace) must be outside active window",
+            WaterReminderScheduleCalculator.isWithinActiveWindow(LocalTime.of(21, 11), settings),
         )
         val now = java.time.LocalDateTime.of(2026, 11, 21, 9, 15)
         val next = java.time.LocalDateTime.of(2026, 11, 21, 10, 30)
         assertEquals("Bugün ~10:30", WaterReminderScheduleCalculator.formatNextTriggerLabel(now, next))
+        assertEquals(
+            java.time.LocalDateTime.of(2026, 11, 22, 9, 0),
+            WaterReminderScheduleCalculator.computeNextDayStartDateTime(now, settings),
+        )
         assertTrue(
             "Profile summary must communicate approximate interval (~)",
             WaterReminderScheduleCalculator.formatProfileSummary(settings).contains("~"),
         )
+    }
+
+    @Test
+    fun receiverHandleTrigger_reschedulesForTomorrowWhenDailyGoalReached() = runBlocking {
+        val allDaySettings = WaterReminderSettings(
+            enabled = true,
+            intervalMinutes = 60,
+            startHour = 0,
+            startMinute = 0,
+            endHour = 23,
+            endMinute = 59,
+            stopWhenGoalReached = true,
+        )
+        preferences.saveOnboardingProfile(UserProfile(onboardingCompleted = true))
+        preferences.updateGoals(UserProfile().goals.copy(waterMl = 2000))
+        preferences.updateWaterReminder(allDaySettings)
+
+        val repo = NutritionRepository(app, database, database.nutraDao(), preferences)
+        repo.addWaterMl(java.time.LocalDate.now().toString(), 2200)
+
+        val syncCalls = AtomicInteger(0)
+        val tomorrowCalls = AtomicInteger(0)
+        val shownCalls = AtomicInteger(0)
+        val spyScheduler = object : WaterReminderScheduler(app) {
+            override fun sync(settings: WaterReminderSettings, minLeadSeconds: Long) {
+                syncCalls.incrementAndGet()
+            }
+
+            override fun syncForTomorrow(settings: WaterReminderSettings) {
+                tomorrowCalls.incrementAndGet()
+            }
+
+            override fun cancel() = Unit
+            override fun showReminderNotification(todayWaterMl: Int, goalWaterMl: Int) {
+                shownCalls.incrementAndGet()
+            }
+        }
+
+        val receiver = WaterReminderReceiver().apply {
+            preferencesDataStore = preferences
+            nutritionRepository = repo
+            waterReminderScheduler = spyScheduler
+        }
+        receiver.handleReminderTrigger()
+
+        assertEquals("Notification must be suppressed once goal is reached", 0, shownCalls.get())
+        assertEquals("Must NOT keep waking every interval today after goal is met", 0, syncCalls.get())
+        assertEquals("Must schedule next reminder for tomorrow startTime", 1, tomorrowCalls.get())
     }
 }

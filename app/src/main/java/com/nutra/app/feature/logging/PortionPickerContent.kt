@@ -29,7 +29,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -68,9 +70,13 @@ import com.nutra.app.core.designsystem.NutraDivider
 import com.nutra.app.core.designsystem.NutraDot
 import com.nutra.app.core.common.NutraFormatters
 import com.nutra.app.core.designsystem.NutraIconButton
+import com.nutra.app.core.designsystem.NutraIcons
+import com.nutra.app.core.designsystem.NutraNumericInputDialog
 import com.nutra.app.core.designsystem.NutraSelectionIndicator
+import com.nutra.app.core.designsystem.NutraStepperButton
 import com.nutra.app.core.designsystem.NutraTextField
 import com.nutra.app.core.designsystem.NutraTheme
+import androidx.compose.foundation.background
 import com.nutra.app.domain.model.FoodItem
 import com.nutra.app.domain.model.ServingUnitLabels
 import kotlin.math.roundToInt
@@ -102,6 +108,7 @@ internal fun PortionPickerContent(
         )
     }
     var detailsExpanded by remember(food.id) { mutableStateOf(false) }
+    var showManualMultiplierDialog by remember(food.id) { mutableStateOf(false) }
 
     val selectedUnit = units.getOrElse(selectedUnitIndex) { units.first() }
     val isRawGramMode = ServingUnitLabels.isRawUnitLabel(selectedUnit.label)
@@ -241,11 +248,12 @@ internal fun PortionPickerContent(
                                 .fillMaxWidth()
                                 .selectable(selected = isSelected, role = Role.RadioButton) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    val prevEffectiveGrams = effectiveGrams.takeIf { it > 0f } ?: food.defaultUnitGrams
                                     selectedUnitIndex = idx
-                                    customGramInput = if (isRawUnit) {
-                                        food.defaultUnitGrams.roundToInt().toString()
+                                    if (isRawUnit) {
+                                        customGramInput = prevEffectiveGrams.roundToInt().coerceIn(1, 3000).toString()
                                     } else {
-                                        ""
+                                        customGramInput = ""
                                     }
                                 }
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
@@ -368,6 +376,65 @@ internal fun PortionPickerContent(
                             )
                         }
                     }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(NutraTheme.shapes.pill)
+                            .background(colors.surfaceMuted)
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        NutraStepperButton(
+                            icon = NutraIcons.Remove,
+                            contentDescription = "Porsiyon çarpanını 0,25 azalt",
+                            onClick = {
+                                multiplier = (((multiplier - 0.25f) * 100f).roundToInt() / 100f).coerceAtLeast(0.25f)
+                            },
+                            enabled = multiplier > 0.25f,
+                            containerColor = colors.surfaceElevated,
+                        )
+                        Row(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .heightIn(min = 44.dp)
+                                .clip(NutraTheme.shapes.pill)
+                                .background(colors.surfaceElevated)
+                                .border(1.dp, colors.divider, NutraTheme.shapes.pill)
+                                .clickable(
+                                    role = Role.Button,
+                                    onClickLabel = "Porsiyon çarpanı yaz",
+                                ) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showManualMultiplierDialog = true
+                                }
+                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "${NutraFormatters.formatMultiplier(multiplier)}x",
+                                style = NutraTheme.typography.numberMedium,
+                                color = colors.textPrimary,
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = null,
+                                tint = colors.textTertiary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                        NutraStepperButton(
+                            icon = Icons.Rounded.Add,
+                            contentDescription = "Porsiyon çarpanını 0,25 artır",
+                            onClick = {
+                                multiplier = (((multiplier + 0.25f) * 100f).roundToInt() / 100f).coerceAtMost(20f)
+                            },
+                            enabled = multiplier < 20f,
+                            containerColor = colors.surfaceElevated,
+                        )
+                    }
                 }
             }
 
@@ -410,6 +477,23 @@ internal fun PortionPickerContent(
                 modifier = Modifier.fillMaxWidth(),
             )
         }
+    }
+
+    if (showManualMultiplierDialog) {
+        NutraNumericInputDialog(
+            title = "Porsiyon çarpanı",
+            initialValue = NutraFormatters.formatMultiplier(multiplier),
+            unit = "×",
+            rangeHint = "0,25 – 20",
+            minValue = 0.25,
+            maxValue = 20.0,
+            allowDecimal = true,
+            onDismiss = { showManualMultiplierDialog = false },
+            onConfirm = { entered ->
+                multiplier = ((entered * 100.0).roundToInt() / 100f).coerceIn(0.25f, 20f)
+                showManualMultiplierDialog = false
+            },
+        )
     }
 }
 

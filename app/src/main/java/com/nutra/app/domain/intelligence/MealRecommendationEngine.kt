@@ -1,8 +1,11 @@
 package com.nutra.app.domain.intelligence
 
 import com.nutra.app.core.common.NutraFormatters
+import com.nutra.app.domain.micronutrient.MicronutrientFocusHint
 import com.nutra.app.domain.model.DailyNutritionSummary
+import com.nutra.app.domain.model.DietStyle
 import com.nutra.app.domain.model.FoodFeedbackRecord
+import com.nutra.app.domain.model.FoodFeedbackStatus
 import com.nutra.app.domain.model.FoodItem
 import com.nutra.app.domain.model.MealLogItem
 import com.nutra.app.domain.model.MealType
@@ -11,6 +14,7 @@ import com.nutra.app.domain.model.UserProfile
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import java.time.LocalDate
+import java.time.LocalTime
 import javax.inject.Inject
 import kotlin.math.roundToInt
 
@@ -32,13 +36,15 @@ open class MealRecommendationEngine @Inject constructor(
     fun inferDefaultMealType(
         dailySummary: DailyNutritionSummary,
         profile: UserProfile,
-    ): MealType = MealBudgetPlanner.inferDefaultMealType(dailySummary, profile)
+        nowTime: LocalTime? = null,
+    ): MealType = MealBudgetPlanner.inferDefaultMealType(dailySummary, profile, nowTime)
 
     fun calculateMealBudget(
         dailySummary: DailyNutritionSummary,
         mealType: MealType,
         eatingProfile: UserEatingProfile,
-    ): MealBudget = MealBudgetPlanner.calculateMealBudget(dailySummary, mealType, eatingProfile)
+        dietStyle: DietStyle = DietStyle.STANDARD,
+    ): MealBudget = MealBudgetPlanner.calculateMealBudget(dailySummary, mealType, eatingProfile, dietStyle)
 
     open fun generateRecommendations(
         profile: UserProfile,
@@ -52,6 +58,8 @@ open class MealRecommendationEngine @Inject constructor(
         maxResults: Int = 4,
         precomputedEatingProfile: UserEatingProfile? = null,
         recentSupplementLogs: List<SupplementLogEntry> = emptyList(),
+        bloodLabFocusHints: Map<MicronutrientType, MicronutrientFocusHint> = emptyMap(),
+        bloodLabAboveRefNutrients: Set<MicronutrientType> = emptySet(),
     ): IntelligenceReport {
         val classifiedAll = classifier.classifyCatalog(catalogFoods)
         val eatingProfile = precomputedEatingProfile ?: profileLearner.learn(
@@ -66,29 +74,32 @@ open class MealRecommendationEngine @Inject constructor(
             dailySummary = dailySummary,
             mealType = mealType,
             eatingProfile = eatingProfile,
+            dietStyle = profile.dietaryProfile.dietStyle,
         )
 
         val feedbackByKey = feedbackRecords.associateBy { it.foodKey }
         val eligibilityMatcher = classifier.prepareEligibilityMatcher(profile.dietaryProfile, feedbackByKey)
         val allowed = classifiedAll.filter { cf -> eligibilityMatcher.isEligible(cf) }
 
-        val allowMicronutrientBonus = !profile.dietaryProfile.specialHealthGuardrail && !profile.isAdolescentObservationMode
-        val lowFiberActive = allowMicronutrientBonus && eatingProfile.micronutrientSignals.any {
-            it.type == MicronutrientType.FIBER && it.status == NutrientSignalStatus.LOW_RECORDED
-        }
-        val highSodiumActive = allowMicronutrientBonus && eatingProfile.micronutrientSignals.any {
+        // Micronutrient & blood-lab prioritization stays enabled under specialHealthGuardrail / < 18
+        // (only calorie deficit restrictions are gated in NutritionCalculatorUseCase / AdaptiveMetabolismEngine).
+        val dietaryLowMicros = eatingProfile.micronutrientSignals
+            .filter { it.status == NutrientSignalStatus.LOW_RECORDED }
+            .map { it.type }
+            .toSet()
+        val lowMicronutrients = (dietaryLowMicros + bloodLabFocusHints.keys) - bloodLabAboveRefNutrients
+        val lowFiberActive = MicronutrientType.FIBER in lowMicronutrients
+        val highSodiumActive = eatingProfile.micronutrientSignals.any {
             it.type == MicronutrientType.SODIUM && it.status == NutrientSignalStatus.ELEVATED_RECORDED
         }
-        val lowMicronutrients = if (allowMicronutrientBonus) {
-            eatingProfile.micronutrientSignals
-                .filter { it.status == NutrientSignalStatus.LOW_RECORDED }
-                .map { it.type }
-                .toSet()
-        } else {
-            emptySet()
-        }
 
+        val activeLabHintsForDiet = bloodLabFocusHints.filterKeys { it.trackInDiet && it !in bloodLabAboveRefNutrients }
         val prioritizedMicroNote = when {
+            activeLabHintsForDiet.isNotEmpty() -> {
+                val names = activeLabHintsForDiet.keys.take(2).joinToString(" ve ") { NutraFormatters.lowercaseTr(it.shortTitle) }
+                val source = activeLabHintsForDiet.values.first().sourceBiomarker.shortTitle
+                "Son $source tahliline göre $names içeriği güçlü, dengeli seçenekler önceliklendirildi."
+            }
             lowFiberActive ->
                 "Son günlerde kayıtlı lif alımın referansın altında görünüyor — lif katkısı yüksek öğünlere öncelik verildi."
             highSodiumActive ->
@@ -131,6 +142,7 @@ open class MealRecommendationEngine @Inject constructor(
             lowMicronutrients = lowMicronutrients,
             highSodiumActive = highSodiumActive,
             variationSeed = variationSeed,
+            aboveRefNutrients = bloodLabAboveRefNutrients,
         )
 
         val rawCandidates = MealArchetypeAssembler.assembleArchetypeCandidates(
@@ -148,7 +160,7 @@ open class MealRecommendationEngine @Inject constructor(
         val evaluated = ArrayList<ScoredRecommendationCandidate>(rawCandidates.size)
         val seenSignatures = HashSet<String>(rawCandidates.size)
 
-        for ((idx, raw) in rawCandidates.withIndex()) {
+        for (raw in rawCandidates) {
             val distinctFoods = raw.foods.distinctBy { it.feedbackKey }
             if (distinctFoods.size < 2) continue
             val sig = distinctFoods.map { it.feedbackKey }.sorted().joinToString("|")
@@ -168,8 +180,9 @@ open class MealRecommendationEngine @Inject constructor(
                 lowMicronutrients = lowMicronutrients,
                 highSodiumActive = highSodiumActive,
             )
+            val stableId = "intel_${mealType.name}_${sig.hashCode().toUInt().toString(16)}"
             val rec = RecommendationEnricher.buildRecommendationModel(
-                id = "intel_${mealType.name}_${variationSeed}_$idx",
+                id = stableId,
                 mealType = mealType,
                 raw = raw,
                 opt = opt,
@@ -182,6 +195,7 @@ open class MealRecommendationEngine @Inject constructor(
                 allMicros = allMicros,
                 microHighlights = highlights,
                 missingNote = missingNote,
+                bloodLabFocusHints = activeLabHintsForDiet,
             )
             val totalScore = RecommendationEnricher.computeCompositeCandidateScore(
                 rec = rec,
@@ -192,6 +206,8 @@ open class MealRecommendationEngine @Inject constructor(
                 highSodiumActive = highSodiumActive,
                 allMicros = allMicros,
                 isHabitAdapted = raw.isHabitAdapted,
+                bloodLabFocusNutrients = activeLabHintsForDiet.keys,
+                aboveRefNutrients = bloodLabAboveRefNutrients,
             )
             val keySet = HashSet<String>(distinctFoods.size)
             for (cf in distinctFoods) keySet.add(cf.feedbackKey)
@@ -206,7 +222,10 @@ open class MealRecommendationEngine @Inject constructor(
             )
         }
 
-        val selected = RecommendationEnricher.selectDiverseTopRecommendations(evaluated, maxResults)
+        val maxAcceptableCal = (budget.targetCalories * 1.32f).roundToInt().coerceAtLeast(budget.targetCalories + 80)
+        val withinBudgetCandidates = evaluated.filter { it.rec.totalCalories <= maxAcceptableCal }
+        val finalPool = withinBudgetCandidates.ifEmpty { evaluated }
+        val selected = RecommendationEnricher.selectDiverseTopRecommendations(finalPool, maxResults)
 
         return IntelligenceReport(
             mealType = mealType,
@@ -316,6 +335,102 @@ open class MealRecommendationEngine @Inject constructor(
             reasons = updatedReasons.toImmutableList(),
             goalImpact = impact,
             fitScore = newFit,
+        )
+    }
+
+    fun swapRecommendationItem(
+        recommendation: MealRecommendation,
+        replaceFoodId: Long,
+        profile: UserProfile,
+        dailySummary: DailyNutritionSummary,
+        catalogFoods: List<FoodItem>,
+        feedbackRecords: List<FoodFeedbackRecord> = emptyList(),
+        eatingProfile: UserEatingProfile,
+        budget: MealBudget,
+        lowMicronutrients: Set<MicronutrientType> = emptySet(),
+        highSodiumActive: Boolean = false,
+        bloodLabFocusHints: Map<MicronutrientType, MicronutrientFocusHint> = emptyMap(),
+        bloodLabAboveRefNutrients: Set<MicronutrientType> = emptySet(),
+        skipFoodIds: Set<Long> = emptySet(),
+    ): MealRecommendation? {
+        val targetIdx = recommendation.items.indexOfFirst { it.food.id == replaceFoodId }
+        if (targetIdx < 0) return null
+        val targetItem = recommendation.items[targetIdx]
+
+        val classifiedAll = classifier.classifyCatalog(catalogFoods)
+        val feedbackByKey = feedbackRecords.associateBy { it.foodKey }
+        val eligibilityMatcher = classifier.prepareEligibilityMatcher(profile.dietaryProfile, feedbackByKey)
+        val excludedIds = recommendation.items.map { it.food.id }.toSet() + skipFoodIds
+
+        val allowed = classifiedAll.filter { cf ->
+            cf.edibility == EdibilityStatus.READY_TO_EAT &&
+                cf.food.id !in excludedIds &&
+                eligibilityMatcher.isEligible(cf)
+        }
+        if (allowed.isEmpty()) return null
+
+        val sameRolePool = allowed.filter { cf ->
+            cf.role == targetItem.role &&
+                (cf.food.preferredMealTypes.isEmpty() || recommendation.mealType in cf.food.preferredMealTypes)
+        }.ifEmpty {
+            allowed.filter { cf -> cf.role == targetItem.role }
+        }.ifEmpty {
+            allowed.filter { cf -> cf.food.category == targetItem.food.category }
+        }
+        if (sameRolePool.isEmpty()) return null
+
+        val mealAffMap = eatingProfile.mealFoodAffinity[recommendation.mealType].orEmpty()
+        val replacement = sameRolePool.maxByOrNull { cf ->
+            var score = 0.0
+            if (cf.isWholeFood) score += 1.5
+            if (cf.isTurkishHomeCooked) score += 1.0
+            if (recommendation.mealType in cf.food.preferredMealTypes) score += 2.0
+            score += (eatingProfile.foodAffinityById[cf.food.id] ?: 0f) * 3.0
+            score += (mealAffMap[cf.food.id] ?: 0f) * 2.0
+            if (feedbackByKey[cf.feedbackKey]?.status == FoodFeedbackStatus.PINNED) score += 4.0
+            if (cf.food.id in eatingProfile.recentlyEatenFoodIds24h) score -= 2.0
+            score
+        } ?: return null
+
+        val newFoods = recommendation.items.mapIndexed { idx, portion ->
+            if (idx == targetIdx) replacement else classifier.classifySingle(portion.food)
+        }.distinctBy { it.feedbackKey }
+        if (newFoods.isEmpty()) return null
+
+        val opt = portionOptimizer.optimizePortions(
+            foods = newFoods,
+            budget = budget,
+            usualGramsByFoodId = eatingProfile.usualGramsByFoodId,
+        )
+        if (opt.items.isEmpty() || opt.totalCalories <= 0) return null
+
+        val classifiedMap = newFoods.associateBy { it.feedbackKey }
+        val (allMicros, highlights, missingNote) = RecommendationEnricher.computeMicronutrientBreakdown(
+            items = opt.items,
+            classifiedMap = classifiedMap,
+            lowMicronutrients = lowMicronutrients,
+            highSodiumActive = highSodiumActive,
+        )
+        val raw = RawMealCandidate(
+            foods = newFoods,
+            styleTag = recommendation.styleTag,
+            isHabitAdapted = recommendation.styleTag == RecommendationStyleTag.HABIT_ADAPTED,
+        )
+        return RecommendationEnricher.buildRecommendationModel(
+            id = recommendation.id,
+            mealType = recommendation.mealType,
+            raw = raw,
+            opt = opt,
+            budget = budget,
+            dailySummary = dailySummary,
+            eatingProfile = eatingProfile,
+            lowMicronutrients = lowMicronutrients,
+            highSodiumActive = highSodiumActive,
+            classifiedMap = classifiedMap,
+            allMicros = allMicros,
+            microHighlights = highlights,
+            missingNote = missingNote,
+            bloodLabFocusHints = bloodLabFocusHints.filterKeys { it.trackInDiet && it !in bloodLabAboveRefNutrients },
         )
     }
 

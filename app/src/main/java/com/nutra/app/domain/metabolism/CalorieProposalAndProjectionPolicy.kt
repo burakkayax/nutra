@@ -14,11 +14,14 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
- * Safety-guarded calorie proposal policy, Hall/Forbes 78-week non-linear weight trajectory
- * projection, target ETA range builder, and plain-language summary generator.
+ * Safety-guarded calorie proposal policy, Hall (2011) / Forbes (C = 10.4 kg) 78-week
+ * non-linear weight trajectory projection with PAL/TEF/adaptive thermogenesis and propagated
+ * uncertainty fan, target ETA range builder, and plain-language summary generator.
  */
 internal object CalorieProposalAndProjectionPolicy {
 
@@ -30,6 +33,8 @@ internal object CalorieProposalAndProjectionPolicy {
         estimatedTdee: Int,
         uncertaintyKcal: Int,
         confidenceScore: Int,
+        isCalibrated: Boolean,
+        targetWeightKg: Float,
         dataQuality: DataQualityReport,
         plateau: PlateauAssessment,
         currentTrendWeightKg: Float,
@@ -40,6 +45,7 @@ internal object CalorieProposalAndProjectionPolicy {
         // Hard safety gates: never recommend adult deficits for adolescents or special health mode
         if (guardrailState != MetabolismGuardrailState.NORMAL_ADULT) return null
         if (!profile.adaptiveMetabolismEnabled) return null
+        if (!isCalibrated) return null
 
         // Evidence gates: require sufficient data & confidence
         if (dataQuality.level == DataQualityLevel.INSUFFICIENT ||
@@ -75,8 +81,15 @@ internal object CalorieProposalAndProjectionPolicy {
         val bmrFloor = (((priorBmr * 0.85f) + 9f) / 10f).toInt() * 10
         val safetyFloor = max(sexFloor, bmrFloor)
 
-        val rawIdealCalories = when (profile.goalType) {
-            GoalType.LOSE_WEIGHT -> {
+        val alreadyAtTarget = when (profile.goalType) {
+            GoalType.LOSE_WEIGHT -> currentTrendWeightKg <= targetWeightKg + 0.4f
+            GoalType.GAIN_MUSCLE -> currentTrendWeightKg >= targetWeightKg - 0.4f
+            GoalType.MAINTAIN -> false
+        }
+
+        val rawIdealCalories = when {
+            alreadyAtTarget -> estimatedTdee
+            profile.goalType == GoalType.LOSE_WEIGHT -> {
                 val targetWeeklyLossKg = (currentTrendWeightKg * 0.005f).coerceIn(0.25f, 0.75f)
                 val rho = KalmanTdeeEstimator.estimateTissueEnergyDensityKcalPerKg(
                     sex = profile.sex,
@@ -91,8 +104,8 @@ internal object CalorieProposalAndProjectionPolicy {
                     .coerceIn(250, maxSafeDeficit)
                 estimatedTdee - idealDeficit
             }
-            GoalType.MAINTAIN -> estimatedTdee
-            GoalType.GAIN_MUSCLE -> {
+            profile.goalType == GoalType.MAINTAIN -> estimatedTdee
+            else -> {
                 val targetWeeklyGainKg = (currentTrendWeightKg * 0.003f).coerceIn(0.15f, 0.35f)
                 val rho = KalmanTdeeEstimator.estimateTissueEnergyDensityKcalPerKg(
                     sex = profile.sex,
@@ -122,25 +135,33 @@ internal object CalorieProposalAndProjectionPolicy {
         if (abs(delta) < AdaptiveMetabolismEngine.MIN_MEANINGFUL_PROPOSAL_DELTA_KCAL) return null
 
         // Scale macros via NutritionCalculatorUseCase while protecting lean-mass protein adequacy
-        // without ever overflowing proposedCalories (4P + 4C + 9F <= proposedCalories)
+        // without ever raising fat above baseline (<35g) or overflowing proposedCalories.
         val scaledGoals = nutritionCalculator.scaleMacrosForCalorieGoal(
             baselineGoals = profile.goals,
             targetCalories = proposedCalories,
             bounds = MacroGoalBounds(),
         ).let { base ->
-            if (profile.goalType == GoalType.LOSE_WEIGHT) {
-                val maxProteinFittingCalories = ((proposedCalories - (60 * 4) - (35 * 9)) / 4).coerceAtLeast(30)
+            if (profile.goalType == GoalType.LOSE_WEIGHT && !alreadyAtTarget) {
+                val fatFloor = min(35, base.fatGrams)
+                val carbsFloor = min(60, base.carbsGrams)
+                val maxProteinFittingCalories = ((proposedCalories - (carbsFloor * 4) - (fatFloor * 9)) / 4).coerceAtLeast(30)
                 val minProtectiveProtein = (currentTrendWeightKg * 1.4f).roundToInt()
                     .coerceAtMost(((proposedCalories * 0.38f) / 4f).roundToInt())
                     .coerceAtMost(maxProteinFittingCalories)
                 if (base.proteinGrams < minProtectiveProtein) {
                     val extraP = minProtectiveProtein - base.proteinGrams
-                    val carbsReduction = min(extraP, (base.carbsGrams - 60).coerceAtLeast(0))
+                    val carbsReduction = min(extraP, (base.carbsGrams - carbsFloor).coerceAtLeast(0))
                     val nextCarbs = base.carbsGrams - carbsReduction
                     val leftoverKcal = (extraP - carbsReduction) * 4
                     val fatReduction = if (leftoverKcal > 0) ceil(leftoverKcal / 9.0).toInt() else 0
-                    val nextFat = (base.fatGrams - fatReduction).coerceAtLeast(35)
-                    base.copy(proteinGrams = minProtectiveProtein, carbsGrams = nextCarbs, fatGrams = nextFat)
+                    val nextFat = (base.fatGrams - fatReduction).coerceAtLeast(fatFloor)
+                    val totalKcal = minProtectiveProtein * 4 + nextCarbs * 4 + nextFat * 9
+                    val adjustedProtein = if (totalKcal > proposedCalories + 20) {
+                        ((proposedCalories - nextCarbs * 4 - nextFat * 9) / 4).coerceAtLeast(base.proteinGrams)
+                    } else {
+                        minProtectiveProtein
+                    }
+                    base.copy(proteinGrams = adjustedProtein, carbsGrams = nextCarbs, fatGrams = nextFat)
                 } else {
                     base
                 }
@@ -150,14 +171,23 @@ internal object CalorieProposalAndProjectionPolicy {
         }
 
         val directionPhrase = if (delta < 0) "biraz daha düşük" else "biraz daha yüksek"
-        val rationale = buildString {
-            append("Son ${dataQuality.spanDays.coerceAtMost(28)} günlük kilo trendin ")
-            append("(${formatSignedRate(weeklyRateKg)} kg/hafta) ve kalori kayıtların değerlendirildiğinde ")
-            append("günlük enerji harcaman (~${NutraFormatters.formatInt(estimatedTdee)} kcal) doğrultusunda ")
-            append("hedefin için önerilen günlük alımın mevcut hedefine kıyasla $directionPhrase olması gerektiği görülüyor. ")
-            append("Dengeli ilerlemek için günlük kaloriyi ")
-            append("${NutraFormatters.formatInt(currentCalories)} → ${NutraFormatters.formatInt(proposedCalories)} kcal ")
-            append("olarak güncellemek değerlendirilebilir.")
+        val rationale = if (alreadyAtTarget) {
+            buildString {
+                append("Trend kilon (${NutraFormatters.formatKg(currentTrendWeightKg)} kg) hedef kilona (${NutraFormatters.formatKg(targetWeightKg)} kg) ulaştı. ")
+                append("Kilonu korumak için tahmini günlük enerji harcaman (~${NutraFormatters.formatInt(estimatedTdee)} kcal) doğrultusunda ")
+                append("kademeli olarak ${NutraFormatters.formatInt(currentCalories)} → ${NutraFormatters.formatInt(proposedCalories)} kcal ")
+                append("düzeyine geçiş değerlendirilebilir.")
+            }
+        } else {
+            buildString {
+                append("Son ${dataQuality.spanDays.coerceAtMost(28)} günlük kilo trendin ")
+                append("(${formatSignedRate(weeklyRateKg)} kg/hafta) ve kalori kayıtların değerlendirildiğinde ")
+                append("günlük enerji harcaman (~${NutraFormatters.formatInt(estimatedTdee)} kcal) doğrultusunda ")
+                append("hedefin için önerilen günlük alımın mevcut hedefine kıyasla $directionPhrase olması gerektiği görülüyor. ")
+                append("Dengeli ilerlemek için günlük kaloriyi ")
+                append("${NutraFormatters.formatInt(currentCalories)} → ${NutraFormatters.formatInt(proposedCalories)} kcal ")
+                append("olarak güncellemek değerlendirilebilir.")
+            }
         }
 
         val safetyNote = if (isSafetyClamped) {
@@ -166,11 +196,17 @@ internal object CalorieProposalAndProjectionPolicy {
             null
         }
 
+        val title = when {
+            alreadyAtTarget -> "Hedef kilona ulaştın — koruma dengesine geçiş önerisi"
+            delta < 0 -> "Kalori hedefinde ölçülü düşüş önerisi"
+            else -> "Kalori hedefinde artış önerisi"
+        }
+
         return CalorieTargetProposal(
             currentGoals = profile.goals,
             proposedGoals = scaledGoals,
             deltaKcal = delta,
-            title = if (delta < 0) "Kalori hedefinde ölçülü düşüş önerisi" else "Kalori hedefinde artış önerisi",
+            title = title,
             rationale = rationale,
             uncertaintyNote = "Tahmin belirsizliği ±${NutraFormatters.formatInt(uncertaintyKcal)} kcal · Güncelleme yalnızca senin onayınla uygulanır.",
             isSafetyClamped = isSafetyClamped,
@@ -182,9 +218,11 @@ internal object CalorieProposalAndProjectionPolicy {
         profile: UserProfile,
         avgIntake28: Int?,
         avgIntake14: Int?,
+        completeIntakeCount14: Int = 7,
         dataQuality: DataQualityReport,
     ): Int {
-        val observed = avgIntake14 ?: avgIntake28
+        // Require >= 5 complete days in the last 14 before letting avgIntake14 dominate projection intake
+        val observed = if (completeIntakeCount14 >= 5 && avgIntake14 != null) avgIntake14 else (avgIntake28 ?: avgIntake14)
         return when {
             observed == null || dataQuality.level == DataQualityLevel.INSUFFICIENT -> profile.goals.calories
             dataQuality.intakeCompletenessRatio >= 0.70f ->
@@ -195,7 +233,9 @@ internal object CalorieProposalAndProjectionPolicy {
     }
 
     /**
-     * Non-linear Hall (2011) / Forbes dynamic body-weight simulator.
+     * Non-linear Hall (2011) / Forbes (C = 10.4 kg) dynamic body-weight simulator with
+     * PAL-scaled metabolic feedback, TEF, mild adaptive thermogenesis, and propagated
+     * week-over-week uncertainty fan.
      */
     fun projectDynamicWeight(
         profile: UserProfile,
@@ -212,20 +252,24 @@ internal object CalorieProposalAndProjectionPolicy {
             (profile.goalType != GoalType.GAIN_MUSCLE && targetWeight < startWeightKg - 0.5f)
         val isGaining = profile.goalType == GoalType.GAIN_MUSCLE
 
-        val bandKcal = uncertaintyKcal.coerceIn(70, 300)
-        val optimisticTdee = if (isLosing) estimatedTdee + bandKcal else estimatedTdee - bandKcal
-        val conservativeTdee = if (isLosing) estimatedTdee - bandKcal else estimatedTdee + bandKcal
+        val baseBandKcal = uncertaintyKcal.coerceIn(70, 300).toDouble()
+        val gamma = KalmanTdeeEstimator.hallMassEnergyCoeffKcalPerKg(profile.activityLevel.multiplier)
+        val intakeShiftFromTdee = projectedIntakeKcal.toDouble() - estimatedTdee.toDouble()
+        val tefShift = 0.10 * intakeShiftFromTdee
+        val adaptiveThermogenesisShift = (0.05 * intakeShiftFromTdee).coerceIn(-120.0, 120.0)
 
-        fun stepNextWeek(currW: Double, baseTdeeAtStart: Double): Double {
-            val dynamicTdee = baseTdeeAtStart +
-                KalmanTdeeEstimator.HALL_MASS_ENERGY_COEFF_KCAL_PER_KG * (currW - startWeightKg)
+        fun stepNextWeek(currW: Double, tdeeOffset: Double): Double {
+            val dynamicTdee = estimatedTdee.toDouble() + tdeeOffset +
+                gamma * (currW - startWeightKg) +
+                tefShift +
+                adaptiveThermogenesisShift
             val dailyBalance = projectedIntakeKcal.toDouble() - dynamicTdee
-            val rho = KalmanTdeeEstimator.estimateTissueEnergyDensityKcalPerKg(
+            val rho = KalmanTdeeEstimator.smoothTissueEnergyDensity(
                 sex = profile.sex,
                 age = profile.age,
                 heightCm = profile.heightCm,
                 weightKg = currW.toFloat().coerceIn(35f, 250f),
-                isLoss = dailyBalance <= 0.0,
+                dailyBalanceKcal = dailyBalance,
                 isInitialPhase = false,
             )
             return (currW + (7.0 * dailyBalance) / rho).coerceIn(35.0, 250.0)
@@ -269,12 +313,16 @@ internal object CalorieProposalAndProjectionPolicy {
                     if (latestWeekHit == null && wCon >= targetWeight - 0.15) latestWeekHit = week
                 }
             }
-            wExp = stepNextWeek(wExp, estimatedTdee.toDouble())
-            wOpt = stepNextWeek(wOpt, optimisticTdee.toDouble())
-            wCon = stepNextWeek(wCon, conservativeTdee.toDouble())
+            val weekBandKcal = sqrt(baseBandKcal.pow(2) + (36.0 * sqrt(week.toDouble())).pow(2)).coerceAtMost(420.0)
+            val optOffset = if (isLosing) weekBandKcal else -weekBandKcal
+            val conOffset = if (isLosing) -weekBandKcal else weekBandKcal
+            wExp = stepNextWeek(wExp, 0.0)
+            wOpt = stepNextWeek(wOpt, optOffset)
+            wCon = stepNextWeek(wCon, conOffset)
         }
 
-        val equilibriumKg = (startWeightKg + (projectedIntakeKcal - estimatedTdee) / KalmanTdeeEstimator.HALL_MASS_ENERGY_COEFF_KCAL_PER_KG)
+        val effectiveNetBalance = intakeShiftFromTdee - tefShift - adaptiveThermogenesisShift
+        val equilibriumKg = (startWeightKg + effectiveNetBalance / gamma)
             .toFloat()
             .coerceIn(35f, 250f)
 

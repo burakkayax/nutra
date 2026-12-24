@@ -49,6 +49,8 @@ data class MicronutrientSummaryItem(
     val status: MicronutrientIntakeStatus,
     val focusHint: MicronutrientFocusHint? = null,
     val topContributors: ImmutableList<NutrientFoodContributor> = persistentListOf(),
+    val isAboveUpperLimit: Boolean = false,
+    val upperLimitWarningText: String? = null,
 ) {
     val hasSupplementContribution: Boolean
         get() = dailyAvgFromSupplements > 0.01f
@@ -87,6 +89,8 @@ class MicronutrientAnalyticsEngine @Inject constructor(
     companion object {
         const val LOW_CONFIDENCE_THRESHOLD: Float = 0.60f
         private const val SODIUM_PER_GRAM_SALT_MG = 393.4f
+        private const val ADEQUATE_DAY_MIN_KCAL = 1000
+        private const val ZERO_KCAL_MINERAL_DRINK_WEIGHT = 15.0
     }
 
     fun analyze(
@@ -95,47 +99,84 @@ class MicronutrientAnalyticsEngine @Inject constructor(
         profile: UserProfile,
         rangeDays: Int,
         focusHintsByNutrient: Map<MicronutrientType, MicronutrientFocusHint> = emptyMap(),
+        todayIso: String? = null,
     ): MicronutrientRangeAnalysis {
         val targets = referencePolicy.resolveAllTargets(profile)
         val guardrailActive = profile.dietaryProfile.specialHealthGuardrail || profile.isAdolescentObservationMode
 
-        val mealDates = HashSet<String>(rangeDays.coerceAtLeast(8))
-        var totalMealKcal = 0.0
+        val kcalByDate = HashMap<String, Int>(rangeDays.coerceAtLeast(8))
         for (row in mealRows) {
-            mealDates.add(row.dateIso)
+            kcalByDate[row.dateIso] = (kcalByDate[row.dateIso] ?: 0) + row.calories.coerceAtLeast(0)
+        }
+        val incompleteTodayThreshold = maxOf(
+            ADEQUATE_DAY_MIN_KCAL,
+            (profile.goals.calories * 0.55f).roundToInt(),
+        )
+        val candidateDates = if (rangeDays > 1 && todayIso != null && kcalByDate.size > 1) {
+            val todayKcal = kcalByDate[todayIso] ?: 0
+            if (todayKcal < incompleteTodayThreshold) {
+                kcalByDate.keys.filterTo(HashSet()) { it != todayIso }
+            } else {
+                kcalByDate.keys.toHashSet()
+            }
+        } else {
+            kcalByDate.keys.toHashSet()
+        }
+        val adequateDates = candidateDates.filterTo(HashSet()) { (kcalByDate[it] ?: 0) >= ADEQUATE_DAY_MIN_KCAL }
+        val selectedMealDates = when {
+            rangeDays > 1 && adequateDates.size >= 2 -> adequateDates
+            else -> candidateDates
+        }
+        val filteredMealRows = if (selectedMealDates.size == kcalByDate.size) {
+            mealRows
+        } else {
+            mealRows.filter { it.dateIso in selectedMealDates }
+        }
+        var totalMealKcal = 0.0
+        for (row in filteredMealRows) {
             totalMealKcal += row.calories.coerceAtLeast(0)
         }
-        val loggedMealDays = mealDates.size
+        val loggedMealDays = selectedMealDates.size
 
         val supplementDates = HashSet<String>(rangeDays.coerceAtLeast(8))
         val supplementTotalsByType = HashMap<MicronutrientType, Double>()
         for (log in supplementLogs) {
+            // Keep food and supplements on the exact same date denominator when meal days exist
+            if (loggedMealDays > 0 && log.dateIso !in selectedMealDates) continue
             supplementDates.add(log.dateIso)
+            val doseMultiplier = if (log.doseCount.isFinite()) log.doseCount.coerceIn(0.25f, 10f).toDouble() else 1.0
             for (item in log.nutrients) {
                 if (item.amount.isFinite() && item.amount > 0f) {
-                    supplementTotalsByType[item.type] = (supplementTotalsByType[item.type] ?: 0.0) + item.amount
+                    supplementTotalsByType[item.type] = (supplementTotalsByType[item.type] ?: 0.0) + item.amount * doseMultiplier
                 }
             }
         }
         val supplementDays = supplementDates.size
-        val activeTrackedDates = HashSet<String>(mealDates.size + supplementDates.size).apply {
-            addAll(mealDates)
-            addAll(supplementDates)
+        val effectiveDenominatorDays = if (loggedMealDays > 0) {
+            loggedMealDays
+        } else {
+            supplementDays.coerceAtLeast(1)
         }
-        val effectiveDenominatorDays = activeTrackedDates.size.coerceAtLeast(1)
 
         val dietaryItems = MicronutrientType.DIETARY_METRICS.map { type ->
             val target = targets.getValue(type)
             var knownSum = 0.0
             var knownKcal = 0.0
+            var effectiveTotalKcal = totalMealKcal
             val contributorTotals = HashMap<String, Double>()
 
-            for (row in mealRows) {
+            for (row in filteredMealRows) {
                 val per100 = extractPer100(row, type)
                 if (per100 != null && per100.isFinite() && per100 >= 0f && row.totalGrams.isFinite() && row.totalGrams > 0f) {
                     val amount = (per100.toDouble() * row.totalGrams.toDouble()) / 100.0
                     knownSum += amount
-                    knownKcal += row.calories.coerceAtLeast(0)
+                    val rowKcal = row.calories.coerceAtLeast(0).toDouble()
+                    if (rowKcal == 0.0 && amount > 0.0) {
+                        knownKcal += ZERO_KCAL_MINERAL_DRINK_WEIGHT
+                        effectiveTotalKcal += ZERO_KCAL_MINERAL_DRINK_WEIGHT
+                    } else {
+                        knownKcal += rowKcal
+                    }
                     if (amount > 0.0) {
                         val keyName = row.foodName.trim().ifBlank { "Besin" }
                         contributorTotals[keyName] = (contributorTotals[keyName] ?: 0.0) + amount
@@ -145,11 +186,11 @@ class MicronutrientAnalyticsEngine @Inject constructor(
 
             val coverage = when {
                 loggedMealDays == 0 -> 0f
-                totalMealKcal > 0.0 -> (knownKcal / totalMealKcal).toFloat().coerceIn(0f, 1f)
+                effectiveTotalKcal > 0.0 -> (knownKcal / effectiveTotalKcal).toFloat().coerceIn(0f, 1f)
                 else -> 0f
             }
             val suppTotal = supplementTotalsByType[type] ?: 0.0
-            val foodDailyAvg = if (loggedMealDays > 0) (knownSum / loggedMealDays.toDouble()).toFloat() else 0f
+            val foodDailyAvg = if (loggedMealDays > 0) (knownSum / effectiveDenominatorDays.toDouble()).toFloat() else 0f
             val suppDailyAvg = if (suppTotal > 0.0) (suppTotal / effectiveDenominatorDays.toDouble()).toFloat() else 0f
             val totalDailyAvg = foodDailyAvg + suppDailyAvg
             val pct = if (target.effectiveTarget > 0f) {
@@ -158,13 +199,23 @@ class MicronutrientAnalyticsEngine @Inject constructor(
                 0
             }
 
+            val lowThreshold = if (type == MicronutrientType.FIBER) {
+                MicronutrientReferencePolicy.LOW_THRESHOLD_FIBER
+            } else {
+                MicronutrientReferencePolicy.LOW_THRESHOLD_DEFAULT
+            }
+            val ulWarning = resolveUpperLimitWarning(target, totalDailyAvg, suppDailyAvg)
+            val exceedsUl = ulWarning != null
             val isLowConfidence = loggedMealDays > 0 && coverage < LOW_CONFIDENCE_THRESHOLD
+            val clearLowConfidenceViaSupplement = suppDailyAvg >= target.effectiveTarget * lowThreshold || exceedsUl
             val status = resolveStatus(
                 type = type,
                 hasAnyData = loggedMealDays > 0 || suppTotal > 0.0,
-                isLowConfidence = isLowConfidence && suppDailyAvg <= 0f,
+                isLowConfidence = isLowConfidence && !clearLowConfidenceViaSupplement,
                 totalDailyAvg = totalDailyAvg,
                 effectiveTarget = target.effectiveTarget,
+                exceedsUl = exceedsUl,
+                lowThreshold = lowThreshold,
             )
 
             val topContributors = if (knownSum > 0.0) {
@@ -195,10 +246,12 @@ class MicronutrientAnalyticsEngine @Inject constructor(
                 status = status,
                 focusHint = focusHintsByNutrient[type],
                 topContributors = topContributors,
+                isAboveUpperLimit = exceedsUl,
+                upperLimitWarningText = ulWarning,
             )
         }
 
-        // Supplement-only metrics (e.g. Vitamin D, Selenium) shown when logged or softly focused by blood lab
+        // Supplement-only metrics (e.g. Vitamin D, Selenium, Folate) shown when logged or softly focused by blood lab
         val supplementOnlyItems = MicronutrientType.entries
             .filter { !it.trackInDiet && it.trackInSupplements }
             .mapNotNull { type ->
@@ -212,6 +265,8 @@ class MicronutrientAnalyticsEngine @Inject constructor(
                 } else {
                     0
                 }
+                val ulWarning = resolveUpperLimitWarning(target, suppDailyAvg, suppDailyAvg)
+                val exceedsUl = ulWarning != null
                 MicronutrientSummaryItem(
                     type = type,
                     dailyAvgFromFood = 0f,
@@ -221,15 +276,17 @@ class MicronutrientAnalyticsEngine @Inject constructor(
                     percentOfTarget = pct,
                     coverageRatio = if (suppTotal > 0.0) 1f else 0f,
                     isLowConfidence = false,
-                    status = if (suppTotal <= 0.0) {
-                        MicronutrientIntakeStatus.NO_DATA
-                    } else if (suppDailyAvg < target.effectiveTarget * 0.70f) {
-                        MicronutrientIntakeStatus.LOW
-                    } else {
-                        MicronutrientIntakeStatus.ON_TRACK
+                    status = when {
+                        exceedsUl -> MicronutrientIntakeStatus.ELEVATED_UPPER_LIMIT
+                        suppTotal <= 0.0 -> MicronutrientIntakeStatus.NO_DATA
+                        suppDailyAvg < target.effectiveTarget * MicronutrientReferencePolicy.LOW_THRESHOLD_DEFAULT ->
+                            MicronutrientIntakeStatus.LOW
+                        else -> MicronutrientIntakeStatus.ON_TRACK
                     },
                     focusHint = focus,
                     topContributors = persistentListOf(),
+                    isAboveUpperLimit = exceedsUl,
+                    upperLimitWarningText = ulWarning,
                 )
             }
 
@@ -272,7 +329,23 @@ class MicronutrientAnalyticsEngine @Inject constructor(
         MicronutrientType.MAGNESIUM -> row.magnesiumMgPer100g
         MicronutrientType.ZINC -> row.zincMgPer100g
         MicronutrientType.VITAMIN_B12 -> row.vitaminB12McgPer100g
-        MicronutrientType.VITAMIN_D, MicronutrientType.SELENIUM -> null
+        MicronutrientType.VITAMIN_D, MicronutrientType.SELENIUM, MicronutrientType.FOLATE -> null
+    }
+
+    private fun resolveUpperLimitWarning(
+        target: ResolvedMicronutrientTarget,
+        totalDailyAvg: Float,
+        suppDailyAvg: Float,
+    ): String? {
+        val suppUl = target.supplementUpperLimit
+        if (suppUl != null && suppDailyAvg > suppUl) {
+            return "Takviyeden gelen ${target.type.shortTitle} ortalaması güvenli üst sınırı (${suppUl.roundToInt()} ${target.type.unit}) aşıyor."
+        }
+        val totalUl = target.upperLimit
+        if (totalUl != null && totalDailyAvg > totalUl && !target.type.isUpperLimit) {
+            return "Toplam ${target.type.shortTitle} ortalaması günlük üst sınırı (${totalUl.roundToInt()} ${target.type.unit}) aşıyor."
+        }
+        return null
     }
 
     private fun resolveStatus(
@@ -281,17 +354,19 @@ class MicronutrientAnalyticsEngine @Inject constructor(
         isLowConfidence: Boolean,
         totalDailyAvg: Float,
         effectiveTarget: Float,
+        exceedsUl: Boolean,
+        lowThreshold: Float,
     ): MicronutrientIntakeStatus {
         if (!hasAnyData) return MicronutrientIntakeStatus.NO_DATA
+        if (exceedsUl) return MicronutrientIntakeStatus.ELEVATED_UPPER_LIMIT
         if (isLowConfidence) return MicronutrientIntakeStatus.LOW_CONFIDENCE
         return if (type.isUpperLimit) {
-            if (totalDailyAvg > effectiveTarget) {
+            if (totalDailyAvg > effectiveTarget * MicronutrientReferencePolicy.SODIUM_ELEVATED_RATIO) {
                 MicronutrientIntakeStatus.ELEVATED_UPPER_LIMIT
             } else {
                 MicronutrientIntakeStatus.ON_TRACK
             }
         } else {
-            val lowThreshold = if (type == MicronutrientType.FIBER) 0.78f else 0.70f
             if (totalDailyAvg < effectiveTarget * lowThreshold) {
                 MicronutrientIntakeStatus.LOW
             } else {

@@ -48,10 +48,22 @@ object WaterReminderScheduleCalculator {
         val endTotalSec = (safe.endHour * 60 + safe.endMinute) * 60
         val currentSec = time.toSecondOfDay()
         val earliestSec = (startTotalSec - 120).coerceAtLeast(0)
-        // Widen trailing tolerance (30-45 min) to absorb Doze/approximate alarm drift without dropping late window alerts
-        val dozeGraceSeconds = maxOf(30, minOf(safe.intervalMinutes / 2, 45)) * 60
+        // Cap trailing tolerance at 10 min to absorb minor Doze drift without violating quiet hours
+        val dozeGraceSeconds = minOf(safe.intervalMinutes / 2, 10) * 60
         val latestSec = (endTotalSec + dozeGraceSeconds).coerceAtMost(24 * 60 * 60 - 1)
         return currentSec in earliestSec..latestSec
+    }
+
+    fun computeNextDayStartDateTime(
+        now: LocalDateTime,
+        settings: WaterReminderSettings,
+    ): LocalDateTime? {
+        if (!settings.enabled) return null
+        val safe = sanitize(settings)
+        return LocalDateTime.of(
+            now.toLocalDate().plusDays(1),
+            LocalTime.of(safe.startHour, safe.startMinute),
+        )
     }
 
     fun computeNextTriggerDateTime(

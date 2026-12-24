@@ -1,6 +1,13 @@
 package com.nutra.app.feature.bloodlabs
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -29,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,6 +44,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.material3.minimumInteractiveComponentSize
 import com.nutra.app.core.common.NutraFormatters
 import com.nutra.app.core.designsystem.NutraBottomActionBar
 import com.nutra.app.core.designsystem.NutraButton
@@ -45,6 +54,7 @@ import com.nutra.app.core.designsystem.NutraCard
 import com.nutra.app.core.designsystem.NutraChip
 import com.nutra.app.core.designsystem.NutraDivider
 import com.nutra.app.core.designsystem.NutraModalSheet
+import com.nutra.app.core.designsystem.NutraSegmentedControl
 import com.nutra.app.core.designsystem.NutraTextField
 import com.nutra.app.core.designsystem.NutraTheme
 import com.nutra.app.domain.bloodlab.BloodLabReferencePolicy
@@ -52,6 +62,8 @@ import com.nutra.app.domain.model.BiomarkerType
 import com.nutra.app.domain.model.BiomarkerUnit
 import com.nutra.app.domain.model.BloodLabEntryDraft
 import com.nutra.app.domain.model.BloodLabSessionWithMeasurements
+import com.nutra.app.domain.model.FastingState
+import kotlinx.collections.immutable.toImmutableList
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
@@ -88,19 +100,24 @@ internal fun BloodLabBatchEntrySheet(
         note: String?,
         entries: List<BloodLabEntryDraft>,
         existingSession: BloodLabSessionWithMeasurements?,
+        fastingState: FastingState,
     ) -> Unit,
 ) {
     val colors = NutraTheme.colors
     val today = remember { LocalDate.now() }
 
-    var dateText by remember(existingSession) {
+    var dateText by rememberSaveable(existingSession?.session?.id) {
         val initialDate = existingSession?.session?.dateIso
             ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
             ?: today
         mutableStateOf(initialDate.format(TR_INPUT_DATE_FORMAT))
     }
-    var labName by remember(existingSession) { mutableStateOf(existingSession?.session?.labName.orEmpty()) }
-    var note by remember(existingSession) { mutableStateOf(existingSession?.session?.note.orEmpty()) }
+    var labName by rememberSaveable(existingSession?.session?.id) { mutableStateOf(existingSession?.session?.labName.orEmpty()) }
+    var note by rememberSaveable(existingSession?.session?.id) { mutableStateOf(existingSession?.session?.note.orEmpty()) }
+    var fastingStateName by rememberSaveable(existingSession?.session?.id) {
+        mutableStateOf((existingSession?.session?.fastingState ?: FastingState.UNSPECIFIED).name)
+    }
+    val fastingState = FastingState.BY_NAME[fastingStateName] ?: FastingState.UNSPECIFIED
 
     val activeTypes = remember(existingSession) {
         val initial = LinkedHashSet<BiomarkerType>().apply {
@@ -123,11 +140,11 @@ internal fun BloodLabBatchEntrySheet(
                     put(
                         type,
                         BiomarkerInputRowState(
-                            valueText = NutraFormatters.formatMacroGrams(dispVal),
+                            valueText = NutraFormatters.formatEditableNumber(dispVal, maxDecimals = 2),
                             unit = unit,
                             showCustomRef = dispMin != null && dispMax != null,
-                            customMinText = dispMin?.let { NutraFormatters.formatMacroGrams(it) }.orEmpty(),
-                            customMaxText = dispMax?.let { NutraFormatters.formatMacroGrams(it) }.orEmpty(),
+                            customMinText = dispMin?.let { NutraFormatters.formatEditableNumber(it, maxDecimals = 2) }.orEmpty(),
+                            customMaxText = dispMax?.let { NutraFormatters.formatEditableNumber(it, maxDecimals = 2) }.orEmpty(),
                         ),
                     )
                 } else {
@@ -237,11 +254,35 @@ internal fun BloodLabBatchEntrySheet(
                     )
                 }
 
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Açlık durumu",
+                        style = NutraTheme.typography.labelSmall,
+                        color = colors.textSecondary,
+                    )
+                    NutraSegmentedControl(
+                        items = remember { FastingState.entries.toImmutableList() },
+                        selectedItem = fastingState,
+                        onItemSelected = { fastingStateName = it.name },
+                        labelProvider = { state ->
+                            when (state) {
+                                FastingState.UNSPECIFIED -> "Belirtilmedi"
+                                FastingState.FASTING -> "Açlık"
+                                FastingState.NON_FASTING -> "Tokluk"
+                            }
+                        },
+                    )
+                }
+
                 NutraDivider()
 
                 // Active biomarker rows
                 activeTypes.value.forEach { type ->
                     val row = rowStates[type] ?: BiomarkerInputRowState(unit = type.canonicalUnit)
+                    val parsedRaw = NutraFormatters.parseLocalizedFloat(row.valueText)?.takeIf { it > 0f }
+                    val canonicalPreview = parsedRaw?.let { referencePolicy.toCanonical(type, it, row.unit) }
+                    val isOutOfPlausible = canonicalPreview != null &&
+                        (canonicalPreview < type.minPlausibleCanonical || canonicalPreview > type.maxPlausibleCanonical)
                     NutraCard(
                         color = colors.surfaceMuted,
                         shape = NutraTheme.shapes.md,
@@ -270,12 +311,14 @@ internal fun BloodLabBatchEntrySheet(
                                             style = NutraTheme.typography.labelSmall,
                                             color = if (selected) colors.onInk else colors.textSecondary,
                                             modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .heightIn(min = 48.dp)
                                                 .clip(NutraTheme.shapes.pill)
                                                 .background(if (selected) colors.ink else colors.surface)
                                                 .clickable(role = Role.RadioButton) {
                                                     rowStates[type] = row.copy(unit = u)
                                                 }
-                                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                                                .padding(horizontal = 10.dp, vertical = 12.dp),
                                         )
                                     }
                                 }
@@ -285,11 +328,14 @@ internal fun BloodLabBatchEntrySheet(
                                         style = NutraTheme.typography.caption,
                                         color = colors.textTertiary,
                                         modifier = Modifier
-                                            .clickable {
+                                            .minimumInteractiveComponentSize()
+                                            .heightIn(min = 48.dp)
+                                            .clip(NutraTheme.shapes.pill)
+                                            .clickable(role = Role.Button) {
                                                 activeTypes.value = activeTypes.value.filterNot { it == type }
                                                 rowStates[type] = row.copy(valueText = "")
                                             }
-                                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                                            .padding(horizontal = 8.dp, vertical = 12.dp),
                                     )
                                 }
                             }
@@ -309,6 +355,7 @@ internal fun BloodLabBatchEntrySheet(
                                 },
                                 placeholder = "Değer",
                                 suffix = row.unit.label,
+                                isError = isOutOfPlausible,
                                 compact = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 modifier = Modifier.weight(1f),
@@ -318,16 +365,39 @@ internal fun BloodLabBatchEntrySheet(
                                 style = NutraTheme.typography.caption,
                                 color = colors.textSecondary,
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .heightIn(min = 48.dp)
                                     .clip(NutraTheme.shapes.pill)
                                     .background(colors.surface)
-                                    .clickable {
+                                    .clickable(role = Role.Button) {
                                         rowStates[type] = row.copy(showCustomRef = !row.showCustomRef)
                                     }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    .padding(horizontal = 12.dp, vertical = 12.dp),
                             )
                         }
 
-                        AnimatedVisibility(visible = row.showCustomRef) {
+                        if (canonicalPreview != null && row.unit != type.canonicalUnit) {
+                            Text(
+                                text = "≈ ${NutraFormatters.formatBiomarkerValue(canonicalPreview)} ${type.canonicalUnit.label} (standart birim)",
+                                style = NutraTheme.typography.caption,
+                                color = colors.textSecondary,
+                            )
+                        }
+
+                        if (isOutOfPlausible) {
+                            Text(
+                                text = "Beklenen aralığın dışında görünüyor (${NutraFormatters.formatBiomarkerValue(type.minPlausibleCanonical)}–${NutraFormatters.formatBiomarkerValue(type.maxPlausibleCanonical)} ${type.canonicalUnit.label}); birimi ve ondalık ayracı kontrol et.",
+                                style = NutraTheme.typography.caption,
+                                color = colors.warningText,
+                            )
+                        }
+
+                        val reducedMotion = NutraTheme.reducedMotion
+                        AnimatedVisibility(
+                            visible = row.showCustomRef,
+                            enter = if (reducedMotion) EnterTransition.None else expandVertically(tween(180)) + fadeIn(tween(140)),
+                            exit = if (reducedMotion) ExitTransition.None else shrinkVertically(tween(140)) + fadeOut(tween(100)),
+                        ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -407,6 +477,7 @@ internal fun BloodLabBatchEntrySheet(
                             note.trim().takeIf { it.isNotEmpty() },
                             validDrafts,
                             existingSession,
+                            fastingState,
                         )
                     },
                     enabled = canSave,

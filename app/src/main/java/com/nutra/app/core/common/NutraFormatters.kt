@@ -77,12 +77,12 @@ object NutraFormatters {
 
     fun formatMultiplier(multiplier: Float): String {
         val safe = if (multiplier.isFinite()) multiplier else 1f
-        if (safe % 1f == 0f) {
-            return safe.toInt().toString()
-        }
         val absVal = abs(safe)
         if (absVal >= 100_000f) {
             return String.format(TR_LOCALE, "%.2f", safe).trimEnd('0').trimEnd(',')
+        }
+        if (safe % 1f == 0f) {
+            return safe.toInt().toString()
         }
         val hundredths = (absVal.toDouble() * 100.0).roundToInt()
         val sign = if (safe < 0f && hundredths > 0) "-" else ""
@@ -123,7 +123,7 @@ object NutraFormatters {
             for (i in 0 until input.length) {
                 val ch = input[i]
                 when {
-                    ch.isDigit() -> append(ch)
+                    ch in '0'..'9' -> append(ch)
                     allowDecimal && (ch == ',' || ch == '.') && !hasSeparator -> {
                         hasSeparator = true
                         append(ch)
@@ -179,21 +179,37 @@ object NutraFormatters {
         }.getOrDefault(dateIso)
     }
 
+    /**
+     * Formats a float for pre-filling numeric text inputs WITHOUT thousands grouping separators
+     * so round-tripping through [parseLocalizedFloat] never corrupts values >= 1000 by 1000x.
+     */
+    fun formatEditableNumber(value: Float, maxDecimals: Int = 1): String {
+        val safe = if (!value.isFinite() || value <= 0f) 0f else value
+        if (safe == 0f) return "0"
+        val clampedDecimals = maxDecimals.coerceIn(0, 4)
+        val raw = String.format(Locale.US, "%.${clampedDecimals}f", safe.toDouble())
+        val trimmed = if (raw.contains('.')) {
+            raw.trimEnd('0').trimEnd('.')
+        } else {
+            raw
+        }
+        return if (trimmed.isEmpty() || trimmed == "-0") "0" else trimmed.replace('.', ',')
+    }
+
     fun formatNutrientAmount(value: Float, unit: String): String {
         val safe = if (!value.isFinite() || value <= 0f) 0f else value
         val formattedNumber = when {
-            unit == "IU" || (unit == "mg" && safe >= 100f) -> formatInt(safe.roundToInt())
-            unit == "mcg" && safe < 10f -> formatMacroGrams(safe)
-            unit == "mg" && safe >= 20f -> formatInt(safe.roundToInt())
+            unit == "IU" || (unit == "mg" && safe >= 20f) || (unit == "mcg" && safe >= 10f) -> formatInt(safe.roundToInt())
             else -> formatMacroGrams(safe)
         }
         return "$formattedNumber $unit"
     }
 
-    fun formatBiomarkerValue(value: Float): String {
+    fun formatBiomarkerValue(value: Float, unit: String? = null): String {
         val safe = if (!value.isFinite() || value < 0f) 0f else value
         return when {
             safe >= 100f -> formatInt(safe.roundToInt())
+            safe < 10f -> formatEditableNumber(safe, maxDecimals = 2)
             else -> formatMacroGrams(safe)
         }
     }

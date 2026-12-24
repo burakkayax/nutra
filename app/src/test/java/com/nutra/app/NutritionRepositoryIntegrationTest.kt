@@ -430,7 +430,7 @@ class NutritionRepositoryIntegrationTest {
         val customAfter = allFoodsAfter.firstOrNull { it.id == customId }
         assertNotNull("Custom food must remain untouched during catalog upgrade", customAfter)
         assertEquals("user-custom-1", customAfter!!.customUid)
-        assertEquals(621, dao.countCatalogSeedFoods())
+        assertEquals(TurkishFoodSeedCatalog.EXPECTED_CATALOG_SIZE, dao.countCatalogSeedFoods())
         assertFalse(customAfter.allergenVerified)
     }
 

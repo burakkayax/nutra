@@ -27,14 +27,14 @@ class TurkishFoodCatalogIntegrityTest {
         assertEquals(TurkishFoodSeedCatalog.EXPECTED_CATALOG_SIZE, foods.size)
 
         val codes = foods.mapNotNull { it.catalogCode }
-        assertEquals(621, codes.size)
-        assertEquals(621, codes.toSet().size)
+        assertEquals(TurkishFoodSeedCatalog.EXPECTED_CATALOG_SIZE, codes.size)
+        assertEquals(TurkishFoodSeedCatalog.EXPECTED_CATALOG_SIZE, codes.toSet().size)
         assertTrue(codes.all { it.matches(Regex("^TR\\d{4}$")) })
 
         val mlFoods = foods.filter { it.isLiquid }
         val gramFoods = foods.filter { !it.isLiquid }
-        assertEquals(28, mlFoods.size)
-        assertEquals(593, gramFoods.size)
+        assertEquals(53, mlFoods.size)
+        assertEquals(579, gramFoods.size)
 
         val barcodes = foods.mapNotNull { it.barcode }
         assertEquals(100, barcodes.size)

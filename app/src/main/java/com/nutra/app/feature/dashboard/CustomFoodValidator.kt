@@ -24,6 +24,15 @@ internal object CustomFoodValidator {
         carbsPerServing: Float,
         fatPerServing: Float,
         baseUnit: String = "g",
+        fiberPerServing: Float? = null,
+        sodiumMgPerServing: Float? = null,
+        calciumMgPerServing: Float? = null,
+        potassiumMgPerServing: Float? = null,
+        ironMgPerServing: Float? = null,
+        vitaminCMgPerServing: Float? = null,
+        magnesiumMgPerServing: Float? = null,
+        zincMgPerServing: Float? = null,
+        vitaminB12McgPerServing: Float? = null,
     ): CustomFoodValidationResult {
         val trimmedName = name.trim()
         if (trimmedName.isBlank()) {
@@ -65,7 +74,19 @@ internal object CustomFoodValidator {
                 isCustom = true,
                 isFavorite = true,
                 allergenVerified = false,
+                fiberPer100g = scaleOptionalMicro(fiberPerServing, factor, 100f),
+                sodiumMgPer100g = scaleOptionalMicro(sodiumMgPerServing, factor, 40_000f),
+                calciumMgPer100g = scaleOptionalMicro(calciumMgPerServing, factor, 10_000f),
+                potassiumMgPer100g = scaleOptionalMicro(potassiumMgPerServing, factor, 10_000f),
+                ironMgPer100g = scaleOptionalMicro(ironMgPerServing, factor, 200f),
+                vitaminCMgPer100g = scaleOptionalMicro(vitaminCMgPerServing, factor, 5_000f),
+                magnesiumMgPer100g = scaleOptionalMicro(magnesiumMgPerServing, factor, 5_000f),
+                zincMgPer100g = scaleOptionalMicro(zincMgPerServing, factor, 200f),
+                vitaminB12McgPer100g = scaleOptionalMicro(vitaminB12McgPerServing, factor, 500f),
             ),
         )
     }
+
+    private fun scaleOptionalMicro(perServing: Float?, factor: Float, maxPer100: Float): Float? =
+        perServing?.takeIf { it.isFinite() && it >= 0f }?.let { (it * factor).coerceIn(0f, maxPer100) }
 }

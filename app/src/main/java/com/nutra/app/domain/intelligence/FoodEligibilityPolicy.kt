@@ -46,6 +46,11 @@ class FoodEligibilityPolicy @Inject constructor() {
                 if (excluded in classified.allergens) return false
             }
 
+            // Pork & alcohol exclusion
+            if (dietaryProfile.porkAndAlcoholFree && classified.containsPorkOrAlcohol) {
+                return false
+            }
+
             // Diet style hard rules
             when (dietaryProfile.dietStyle) {
                 DietStyle.STANDARD, DietStyle.MEDITERRANEAN, DietStyle.LOW_CARB -> Unit
@@ -60,17 +65,25 @@ class FoodEligibilityPolicy @Inject constructor() {
                 }
             }
 
-            // User-excluded custom keywords (pre-split & pre-normalized once per recommendation pass)
+            // User-excluded custom keywords (word-bounded to avoid false substring hits like "et" -> "omlet")
             if (normalizedExcludedKeywords.isNotEmpty()) {
-                val searchTarget = buildString(96) {
+                val paddedTarget = buildString(98) {
+                    append(' ')
                     append(classified.food.normalizedName.ifBlank { TurkishTextNormalizer.normalize(classified.food.name) })
                     if (classified.food.normalizedSearchText.isNotBlank()) {
                         append(' ')
                         append(classified.food.normalizedSearchText)
                     }
+                    append(' ')
                 }
                 for (i in normalizedExcludedKeywords.indices) {
-                    if (searchTarget.contains(normalizedExcludedKeywords[i])) {
+                    val kw = normalizedExcludedKeywords[i]
+                    val matches = if (kw.length <= 3 && !kw.contains(' ')) {
+                        paddedTarget.contains(" $kw ")
+                    } else {
+                        paddedTarget.contains(" $kw")
+                    }
+                    if (matches) {
                         return false
                     }
                 }
@@ -120,6 +133,7 @@ class FoodEligibilityPolicy @Inject constructor() {
 
     fun hasStrictAllergenOrDietRules(dietaryProfile: DietaryProfile): Boolean =
         dietaryProfile.excludedAllergens.isNotEmpty() ||
+            dietaryProfile.porkAndAlcoholFree ||
             dietaryProfile.dietStyle == DietStyle.VEGAN ||
             dietaryProfile.dietStyle == DietStyle.VEGETARIAN ||
             dietaryProfile.dietStyle == DietStyle.PESCATARIAN

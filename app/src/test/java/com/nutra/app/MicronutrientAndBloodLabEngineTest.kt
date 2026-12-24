@@ -288,7 +288,7 @@ class MicronutrientAndBloodLabEngineTest {
             profileWithSupp.micronutrientSignals.first { it.type == MicronutrientType.MAGNESIUM }.status,
         )
 
-        // With specialHealthGuardrail active: MealRecommendationEngine suppresses prioritized micronutrient note/bonus
+        // With specialHealthGuardrail active: micronutrient prioritization stays enabled (only calorie deficit is blocked)
         val engine = MealRecommendationEngine(classifier, learner, PortionOptimizer())
         val guardrailProfile = UserProfile(dietaryProfile = DietaryProfile(specialHealthGuardrail = true))
         val summary = DailyNutritionSummary(
@@ -301,10 +301,10 @@ class MicronutrientAndBloodLabEngineTest {
             profile = guardrailProfile,
             dailySummary = summary,
             mealType = MealType.LUNCH,
-            catalogFoods = TestCatalogFixtures.indexedFoods,
+            catalogFoods = TestCatalogFixtures.indexedFoods + lowMicroFood,
             historicalLogs = logs,
             today = today,
         )
-        assertNull("Micronutrient priority note/bonus must be disabled under specialHealthGuardrail", report.prioritizedMicronutrientNote)
+        assertNotNull("Micronutrient priority note must stay active under specialHealthGuardrail", report.prioritizedMicronutrientNote)
     }
 }

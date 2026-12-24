@@ -237,6 +237,37 @@ object AppModule {
         }
     }
 
+    val MIGRATION_8_9 = object : Migration(8, 9) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `metabolism_snapshots` ADD COLUMN `kalmanStateJson` TEXT")
+            db.execSQL("ALTER TABLE `supplement_logs` ADD COLUMN `doseCount` REAL NOT NULL DEFAULT 1.0")
+            db.execSQL("UPDATE `supplement_logs` SET `definitionUid` = 'LEGACY_' || `definitionId` WHERE `definitionUid` = ''")
+            db.execSQL("DROP INDEX IF EXISTS `index_supplement_logs_dateIso_definitionId`")
+            db.execSQL(
+                "CREATE UNIQUE INDEX IF NOT EXISTS `index_supplement_logs_dateIso_definitionUid` ON `supplement_logs` (`dateIso`, `definitionUid`)",
+            )
+            db.execSQL("ALTER TABLE `blood_lab_sessions` ADD COLUMN `fastingState` TEXT NOT NULL DEFAULT 'UNSPECIFIED'")
+            db.execSQL("DROP INDEX IF EXISTS `index_blood_lab_measurements_sessionId`")
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `saved_meal_templates` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `uid` TEXT NOT NULL,
+                    `name` TEXT NOT NULL,
+                    `defaultMealType` TEXT NOT NULL,
+                    `itemsJson` TEXT NOT NULL,
+                    `totalCalories` INTEGER NOT NULL,
+                    `createdAtMillis` INTEGER NOT NULL,
+                    `updatedAtMillis` INTEGER NOT NULL
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                "CREATE UNIQUE INDEX IF NOT EXISTS `index_saved_meal_templates_uid` ON `saved_meal_templates` (`uid`)",
+            )
+        }
+    }
+
     @Provides
     @Singleton
     fun provideNutraDatabase(
@@ -246,7 +277,7 @@ object AppModule {
         NutraDatabase::class.java,
         "nutra_database.db",
     )
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
         .addCallback(
             object : RoomDatabase.Callback() {
                 override fun onCreate(db: SupportSQLiteDatabase) {

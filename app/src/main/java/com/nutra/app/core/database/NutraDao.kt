@@ -19,6 +19,10 @@ data class DailyMealTotalsTuple(
 data class DailyMetabolismIntakeTuple(
     val dateIso: String,
     val totalCalories: Int,
+    val totalProtein: Double,
+    val totalCarbs: Double,
+    val totalFat: Double,
+    val totalSodiumMg: Double,
     val mealTypeCount: Int,
     val itemCount: Int,
 )
@@ -67,14 +71,26 @@ interface NutraDao {
     @Query("DELETE FROM food_items WHERE isCustom = 0 AND catalogCode IS NULL")
     suspend fun deleteLegacySeedFoods()
 
+    @Query("DELETE FROM food_items WHERE catalogCode IN (:codes) AND isCustom = 0")
+    suspend fun deleteFoodsByCatalogCodes(codes: List<String>)
+
+    @Query("SELECT COUNT(*) FROM food_items WHERE catalogCode IN (:codes) AND isCustom = 0")
+    suspend fun countFoodsByCatalogCodes(codes: List<String>): Int
+
     @Query("UPDATE meal_logs SET foodId = :newFoodId WHERE foodId = :oldFoodId")
     suspend fun remapMealLogFoodId(oldFoodId: Long, newFoodId: Long?)
+
+    @Query("UPDATE food_feedback SET foodId = :newFoodId WHERE foodId = :oldFoodId")
+    suspend fun remapFoodFeedbackFoodId(oldFoodId: Long, newFoodId: Long?)
 
     @Query("SELECT * FROM food_items WHERE id = :foodId LIMIT 1")
     suspend fun findFoodById(foodId: Long): FoodItemEntity?
 
     @Query("DELETE FROM food_items WHERE isCustom = 1")
     suspend fun deleteAllCustomFoods()
+
+    @Query("DELETE FROM food_items WHERE id = :foodId AND isCustom = 1")
+    suspend fun deleteCustomFoodById(foodId: Long)
 
     @Query("SELECT MIN(catalogVersion) FROM food_items WHERE isCustom = 0 AND catalogCode IS NOT NULL")
     suspend fun getMinSeedCatalogVersion(): Int?
@@ -101,6 +117,9 @@ interface NutraDao {
     @Query("SELECT * FROM meal_logs WHERE dateIso = :dateIso ORDER BY timestampMillis ASC")
     fun observeMealLogsForDate(dateIso: String): Flow<List<MealLogEntity>>
 
+    @Query("SELECT * FROM meal_logs WHERE dateIso = :dateIso ORDER BY timestampMillis ASC")
+    suspend fun getMealLogsForDateSnapshot(dateIso: String): List<MealLogEntity>
+
     @Query("SELECT * FROM meal_logs WHERE dateIso BETWEEN :startDateIso AND :endDateIso ORDER BY dateIso ASC, timestampMillis ASC")
     fun observeMealLogsInRange(startDateIso: String, endDateIso: String): Flow<List<MealLogEntity>>
 
@@ -124,16 +143,24 @@ interface NutraDao {
     @Query("SELECT * FROM meal_logs ORDER BY timestampMillis DESC LIMIT 600")
     fun observeRecentHistoricalMealLogs(): Flow<List<MealLogEntity>>
 
+    @Query("SELECT * FROM meal_logs WHERE dateIso >= :startDateIso ORDER BY dateIso DESC, timestampMillis DESC")
+    fun observeHistoricalMealLogsSince(startDateIso: String): Flow<List<MealLogEntity>>
+
     @Query(
         """
-        SELECT dateIso,
-               COALESCE(SUM(calories), 0) AS totalCalories,
-               COUNT(DISTINCT mealType) AS mealTypeCount,
+        SELECT m.dateIso,
+               COALESCE(SUM(m.calories), 0) AS totalCalories,
+               COALESCE(SUM(m.proteinGrams), 0.0) AS totalProtein,
+               COALESCE(SUM(m.carbsGrams), 0.0) AS totalCarbs,
+               COALESCE(SUM(m.fatGrams), 0.0) AS totalFat,
+               COALESCE(SUM(COALESCE(f.sodiumMgPer100g, f.saltPer100g * 393.4, 0.0) * (m.totalGrams / 100.0)), 0.0) AS totalSodiumMg,
+               COUNT(DISTINCT m.mealType) AS mealTypeCount,
                COUNT(*) AS itemCount
-        FROM meal_logs
-        WHERE dateIso BETWEEN :startDateIso AND :endDateIso
-        GROUP BY dateIso
-        ORDER BY dateIso ASC
+        FROM meal_logs m
+        LEFT JOIN food_items f ON f.id = m.foodId
+        WHERE m.dateIso BETWEEN :startDateIso AND :endDateIso
+        GROUP BY m.dateIso
+        ORDER BY m.dateIso ASC
         """,
     )
     fun observeDailyMetabolismIntakeInRange(
@@ -190,10 +217,10 @@ interface NutraDao {
     suspend fun deleteAllWaterLogs()
 
     // --- Weight Logs ---
-    @Query("SELECT * FROM weight_logs ORDER BY dateIso ASC, timestampMillis ASC")
+    @Query("SELECT * FROM weight_logs ORDER BY dateIso ASC, timestampMillis ASC, id ASC")
     fun observeAllWeightLogs(): Flow<List<WeightLogEntity>>
 
-    @Query("SELECT * FROM weight_logs ORDER BY dateIso ASC, timestampMillis ASC")
+    @Query("SELECT * FROM weight_logs ORDER BY dateIso ASC, timestampMillis ASC, id ASC")
     suspend fun getAllWeightLogsSnapshot(): List<WeightLogEntity>
 
     @Query("SELECT * FROM weight_logs ORDER BY dateIso DESC, timestampMillis DESC, id DESC LIMIT 1")
@@ -218,10 +245,10 @@ interface NutraDao {
     suspend fun deleteAllWeightLogs()
 
     // --- Goal History ---
-    @Query("SELECT * FROM goal_history ORDER BY effectiveDateIso ASC, timestampMillis ASC")
+    @Query("SELECT * FROM goal_history ORDER BY effectiveDateIso ASC, timestampMillis ASC, id ASC")
     fun observeGoalHistory(): Flow<List<GoalHistoryEntity>>
 
-    @Query("SELECT * FROM goal_history ORDER BY effectiveDateIso ASC, timestampMillis ASC")
+    @Query("SELECT * FROM goal_history ORDER BY effectiveDateIso ASC, timestampMillis ASC, id ASC")
     suspend fun getAllGoalHistorySnapshot(): List<GoalHistoryEntity>
 
     @Query("SELECT * FROM goal_history WHERE effectiveDateIso = :effectiveDateIso ORDER BY timestampMillis DESC, id DESC LIMIT 1")
@@ -249,6 +276,9 @@ interface NutraDao {
     @Query("SELECT * FROM food_feedback WHERE foodKey = :foodKey LIMIT 1")
     suspend fun findFoodFeedbackByKey(foodKey: String): FoodFeedbackEntity?
 
+    @Query("DELETE FROM food_feedback WHERE foodKey = :foodKey")
+    suspend fun deleteFoodFeedbackByKey(foodKey: String)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertFoodFeedback(entity: FoodFeedbackEntity)
 
@@ -260,7 +290,13 @@ interface NutraDao {
 
     // --- Metabolism Snapshots ---
     @Query("SELECT * FROM metabolism_snapshots ORDER BY dateIso ASC")
+    fun observeAllMetabolismSnapshots(): Flow<List<MetabolismSnapshotEntity>>
+
+    @Query("SELECT * FROM metabolism_snapshots ORDER BY dateIso ASC")
     suspend fun getAllMetabolismSnapshotsSnapshot(): List<MetabolismSnapshotEntity>
+
+    @Query("SELECT * FROM metabolism_snapshots WHERE dateIso < :beforeDateIso ORDER BY dateIso DESC LIMIT 1")
+    suspend fun findLatestMetabolismSnapshotBefore(beforeDateIso: String): MetabolismSnapshotEntity?
 
     @Query("SELECT * FROM metabolism_snapshots ORDER BY dateIso DESC LIMIT 1")
     suspend fun getLatestMetabolismSnapshot(): MetabolismSnapshotEntity?
@@ -307,6 +343,9 @@ interface NutraDao {
     @Query("SELECT * FROM supplement_definitions ORDER BY isActive DESC, sortOrder ASC, id ASC")
     fun observeAllSupplementDefinitions(): Flow<List<SupplementDefinitionEntity>>
 
+    @Query("SELECT * FROM supplement_definitions WHERE id = :id LIMIT 1")
+    suspend fun findSupplementDefinitionById(id: Long): SupplementDefinitionEntity?
+
     @Query("SELECT * FROM supplement_definitions ORDER BY sortOrder ASC, id ASC")
     suspend fun getAllSupplementDefinitionsSnapshot(): List<SupplementDefinitionEntity>
 
@@ -340,6 +379,9 @@ interface NutraDao {
     @Query("SELECT * FROM supplement_logs WHERE dateIso = :dateIso AND definitionId = :definitionId LIMIT 1")
     suspend fun findSupplementLog(dateIso: String, definitionId: Long): SupplementLogEntity?
 
+    @Query("SELECT * FROM supplement_logs WHERE dateIso = :dateIso AND definitionUid = :definitionUid LIMIT 1")
+    suspend fun findSupplementLogByUid(dateIso: String, definitionUid: String): SupplementLogEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSupplementLog(entity: SupplementLogEntity): Long
 
@@ -349,12 +391,18 @@ interface NutraDao {
     @Query("DELETE FROM supplement_logs WHERE dateIso = :dateIso AND definitionId = :definitionId")
     suspend fun deleteSupplementLog(dateIso: String, definitionId: Long)
 
+    @Query("DELETE FROM supplement_logs WHERE dateIso = :dateIso AND definitionUid = :definitionUid")
+    suspend fun deleteSupplementLogByUid(dateIso: String, definitionUid: String)
+
     @Query("DELETE FROM supplement_logs")
     suspend fun deleteAllSupplementLogs()
 
     // --- Blood Labs ---
     @Query("SELECT * FROM blood_lab_sessions ORDER BY dateIso DESC, createdAtMillis DESC")
     fun observeAllBloodLabSessions(): Flow<List<BloodLabSessionEntity>>
+
+    @Query("SELECT * FROM blood_lab_sessions WHERE id = :sessionId LIMIT 1")
+    suspend fun findBloodLabSessionById(sessionId: Long): BloodLabSessionEntity?
 
     @Query("SELECT * FROM blood_lab_sessions ORDER BY dateIso ASC, createdAtMillis ASC")
     suspend fun getAllBloodLabSessionsSnapshot(): List<BloodLabSessionEntity>
@@ -391,4 +439,26 @@ interface NutraDao {
 
     @Query("DELETE FROM blood_lab_measurements")
     suspend fun deleteAllBloodLabMeasurements()
+
+    // --- Saved Meal Templates ---
+    @Query("SELECT * FROM saved_meal_templates ORDER BY updatedAtMillis DESC, id DESC")
+    fun observeAllSavedMealTemplates(): Flow<List<SavedMealTemplateEntity>>
+
+    @Query("SELECT * FROM saved_meal_templates ORDER BY updatedAtMillis DESC, id DESC")
+    suspend fun getAllSavedMealTemplatesSnapshot(): List<SavedMealTemplateEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSavedMealTemplate(entity: SavedMealTemplateEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSavedMealTemplates(entities: List<SavedMealTemplateEntity>)
+
+    @Update
+    suspend fun updateSavedMealTemplate(entity: SavedMealTemplateEntity)
+
+    @Query("DELETE FROM saved_meal_templates WHERE id = :id")
+    suspend fun deleteSavedMealTemplateById(id: Long)
+
+    @Query("DELETE FROM saved_meal_templates")
+    suspend fun deleteAllSavedMealTemplates()
 }

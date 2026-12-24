@@ -3,6 +3,8 @@ package com.nutra.app.feature.logging
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,18 +24,26 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -47,6 +58,7 @@ import com.nutra.app.core.designsystem.NutraBottomActionBar
 import com.nutra.app.core.designsystem.NutraButton
 import com.nutra.app.core.designsystem.NutraButtonSize
 import com.nutra.app.core.designsystem.NutraButtonStyle
+import com.nutra.app.core.designsystem.NutraCard
 import com.nutra.app.core.designsystem.NutraDivider
 import com.nutra.app.core.common.NutraFormatters
 import com.nutra.app.core.designsystem.NutraSegmentedControl
@@ -451,6 +463,17 @@ internal fun CustomFoodCreatorTab(
                 }
             }
 
+            Spacer(Modifier.height(4.dp))
+
+            OptionalMicronutrientsSection(
+                draft = draft,
+                onDraftChange = onDraftChange,
+                onDone = {
+                    keyboardController?.hide()
+                    if (isFormValid) submitCustomFood()
+                },
+            )
+
             Spacer(Modifier.height(12.dp))
         }
 
@@ -471,4 +494,168 @@ internal fun CustomFoodCreatorTab(
             )
         }
     }
+}
+
+@Composable
+internal fun OptionalMicronutrientsSection(
+    draft: CustomFoodDraft,
+    onDraftChange: (CustomFoodDraft) -> Unit,
+    onDone: () -> Unit = {},
+) {
+    val colors = NutraTheme.colors
+    val reducedMotion = NutraTheme.reducedMotion
+    val haptic = LocalHapticFeedback.current
+    val focusManager = LocalFocusManager.current
+    val filledCount = remember(
+        draft.fiber,
+        draft.sodiumMg,
+        draft.calciumMg,
+        draft.potassiumMg,
+        draft.ironMg,
+        draft.vitaminCMg,
+        draft.magnesiumMg,
+        draft.zincMg,
+        draft.vitaminB12Mcg,
+    ) {
+        listOf(
+            draft.fiber,
+            draft.sodiumMg,
+            draft.calciumMg,
+            draft.potassiumMg,
+            draft.ironMg,
+            draft.vitaminCMg,
+            draft.magnesiumMg,
+            draft.zincMg,
+            draft.vitaminB12Mcg,
+        ).count { it.isNotBlank() }
+    }
+    var expanded by remember { mutableStateOf(filledCount > 0) }
+    val arrowRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = if (reducedMotion) snap() else tween(180),
+        label = "customFoodMicroChevron",
+    )
+
+    NutraCard(
+        color = sheetCardContainerColor(),
+        shape = NutraTheme.shapes.md,
+        contentPadding = PaddingValues(0.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = if (expanded) "Mikrobesinleri gizle" else "Mikrobesinleri göster",
+                ) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    expanded = !expanded
+                }
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = "Mikrobesinler (isteğe bağlı)",
+                    style = NutraTheme.typography.titleSmall,
+                    color = colors.textPrimary,
+                )
+                Text(
+                    text = if (filledCount > 0) {
+                        "$filledCount değer girildi · 1 porsiyon için"
+                    } else {
+                        "Lif, sodyum, vitamin ve mineraller"
+                    },
+                    style = NutraTheme.typography.caption,
+                    color = colors.textSecondary,
+                )
+            }
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowDown,
+                contentDescription = null,
+                tint = colors.textSecondary,
+                modifier = Modifier
+                    .size(20.dp)
+                    .graphicsLayer { rotationZ = arrowRotation },
+            )
+        }
+
+        AnimatedVisibility(
+            visible = expanded,
+            enter = if (reducedMotion) EnterTransition.None else expandVertically(tween(200)) + fadeIn(tween(150)),
+            exit = if (reducedMotion) ExitTransition.None else shrinkVertically(tween(150)) + fadeOut(tween(110)),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                NutraDivider()
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MicroField("Lif", "g", draft.fiber, { onDraftChange(draft.copy(fiber = it)) }, Modifier.weight(1f)) { focusManager.moveFocus(FocusDirection.Next) }
+                    MicroField("Sodyum", "mg", draft.sodiumMg, { onDraftChange(draft.copy(sodiumMg = it)) }, Modifier.weight(1f)) { focusManager.moveFocus(FocusDirection.Next) }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MicroField("Kalsiyum", "mg", draft.calciumMg, { onDraftChange(draft.copy(calciumMg = it)) }, Modifier.weight(1f)) { focusManager.moveFocus(FocusDirection.Next) }
+                    MicroField("Potasyum", "mg", draft.potassiumMg, { onDraftChange(draft.copy(potassiumMg = it)) }, Modifier.weight(1f)) { focusManager.moveFocus(FocusDirection.Next) }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MicroField("Demir", "mg", draft.ironMg, { onDraftChange(draft.copy(ironMg = it)) }, Modifier.weight(1f)) { focusManager.moveFocus(FocusDirection.Next) }
+                    MicroField("C Vitamini", "mg", draft.vitaminCMg, { onDraftChange(draft.copy(vitaminCMg = it)) }, Modifier.weight(1f)) { focusManager.moveFocus(FocusDirection.Next) }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MicroField("Magnezyum", "mg", draft.magnesiumMg, { onDraftChange(draft.copy(magnesiumMg = it)) }, Modifier.weight(1f)) { focusManager.moveFocus(FocusDirection.Next) }
+                    MicroField("Çinko", "mg", draft.zincMg, { onDraftChange(draft.copy(zincMg = it)) }, Modifier.weight(1f)) { focusManager.moveFocus(FocusDirection.Next) }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MicroField(
+                        label = "B12",
+                        suffix = "mcg",
+                        value = draft.vitaminB12Mcg,
+                        onValueChange = { onDraftChange(draft.copy(vitaminB12Mcg = it)) },
+                        modifier = Modifier.weight(1f),
+                        imeAction = ImeAction.Done,
+                        onImeAction = onDone,
+                    )
+                    Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MicroField(
+    label: String,
+    suffix: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    imeAction: ImeAction = ImeAction.Next,
+    onImeAction: () -> Unit,
+) {
+    NutraTextField(
+        value = value,
+        onValueChange = { onValueChange(NutraFormatters.sanitizeNumericInput(it, allowDecimal = true)) },
+        label = label,
+        placeholder = "—",
+        suffix = suffix,
+        compact = true,
+        keyboardOptions = KeyboardOptions(
+            keyboardType = KeyboardType.Decimal,
+            imeAction = imeAction,
+        ),
+        keyboardActions = KeyboardActions(
+            onNext = { onImeAction() },
+            onDone = { onImeAction() },
+        ),
+        modifier = modifier,
+    )
 }

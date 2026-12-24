@@ -510,12 +510,12 @@ class CoreAppAndEdgeCasesRigorousTest {
         assertEquals("00:00", WaterReminderScheduleCalculator.formatClockFromMinutes(-100))
         assertEquals("23:59", WaterReminderScheduleCalculator.formatClockFromMinutes(9999))
         assertTrue(WaterReminderScheduleCalculator.isWithinActiveWindow(LocalTime.of(9, 0), settings))
-        assertTrue(WaterReminderScheduleCalculator.isWithinActiveWindow(LocalTime.of(21, 45), settings))
-        assertFalse(WaterReminderScheduleCalculator.isWithinActiveWindow(LocalTime.of(21, 46), settings))
+        assertTrue(WaterReminderScheduleCalculator.isWithinActiveWindow(LocalTime.of(21, 10), settings))
+        assertFalse(WaterReminderScheduleCalculator.isWithinActiveWindow(LocalTime.of(21, 11), settings))
     }
 
     @Test
-    fun roomMigrationsChain_isContiguousFromV1ToV8AndExecutesAllExpectedSchemaStatements() {
+    fun roomMigrationsChain_isContiguousFromV1ToV9AndExecutesAllExpectedSchemaStatements() {
         val migrations = listOf(
             AppModule.MIGRATION_1_2,
             AppModule.MIGRATION_2_3,
@@ -524,9 +524,10 @@ class CoreAppAndEdgeCasesRigorousTest {
             AppModule.MIGRATION_5_6,
             AppModule.MIGRATION_6_7,
             AppModule.MIGRATION_7_8,
+            AppModule.MIGRATION_8_9,
         )
         assertEquals(1, migrations.first().startVersion)
-        assertEquals(8, migrations.last().endVersion)
+        assertEquals(9, migrations.last().endVersion)
         for (i in 0 until migrations.lastIndex) {
             assertEquals(migrations[i].endVersion, migrations[i + 1].startVersion)
         }
@@ -578,5 +579,13 @@ class CoreAppAndEdgeCasesRigorousTest {
         assertTrue(allSql.contains("DROP INDEX IF EXISTS `index_food_feedback_status`"))
         assertTrue(allSql.contains("DROP INDEX IF EXISTS `index_food_feedback_foodId`"))
         assertTrue(allSql.contains("CREATE INDEX IF NOT EXISTS `index_food_items_isFavorite_name`"))
+
+        // Verify v9 schema updates
+        assertTrue(allSql.contains("kalmanStateJson"))
+        assertTrue(allSql.contains("doseCount"))
+        assertTrue(allSql.contains("index_supplement_logs_dateIso_definitionUid"))
+        assertTrue(allSql.contains("fastingState"))
+        assertTrue(allSql.contains("DROP INDEX IF EXISTS `index_blood_lab_measurements_sessionId`"))
+        assertTrue(allSql.contains("CREATE TABLE IF NOT EXISTS `saved_meal_templates`"))
     }
 }

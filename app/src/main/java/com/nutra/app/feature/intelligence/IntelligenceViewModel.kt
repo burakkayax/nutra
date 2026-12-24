@@ -5,6 +5,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nutra.app.core.datastore.UserPreferencesDataStore
 import com.nutra.app.core.common.NutraFormatters
+import com.nutra.app.domain.bloodlab.BloodLabAnalyticsEngine
+import com.nutra.app.domain.bloodlab.BloodLabReferencePolicy
+import com.nutra.app.domain.intelligence.FoodCulinaryClassifier
 import com.nutra.app.domain.intelligence.HabitMaturity
 import com.nutra.app.domain.intelligence.IntelligenceReport
 import com.nutra.app.domain.intelligence.MealRecommendation
@@ -12,9 +15,15 @@ import com.nutra.app.domain.intelligence.MealRecommendationEngine
 import com.nutra.app.domain.intelligence.MicronutrientType
 import com.nutra.app.domain.intelligence.NutrientSignalStatus
 import com.nutra.app.domain.intelligence.RecommendedFoodPortion
+import com.nutra.app.domain.intelligence.UserEatingProfile
+import com.nutra.app.domain.intelligence.UserEatingProfileLearner
+import com.nutra.app.domain.micronutrient.MicronutrientFocusHint
+import com.nutra.app.domain.micronutrient.MicronutrientReferencePolicy
+import com.nutra.app.domain.model.BloodLabSessionWithMeasurements
 import com.nutra.app.domain.model.ComboFoodEntry
 import com.nutra.app.domain.model.DailyNutritionSummary
 import com.nutra.app.domain.model.FoodFeedbackRecord
+import com.nutra.app.domain.model.FoodFeedbackStatus
 import com.nutra.app.domain.model.FoodItem
 import com.nutra.app.domain.model.MealLogItem
 import com.nutra.app.domain.model.MealType
@@ -24,9 +33,12 @@ import com.nutra.app.domain.repository.NutritionRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableMap
+import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentMapOf
+import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableMap
+import kotlinx.collections.immutable.toImmutableSet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,11 +50,13 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.time.LocalDate
+import java.time.LocalTime
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
@@ -52,7 +66,7 @@ data class DashboardMealRecommendationPage(
     val mealType: MealType,
     val targetCalories: Int,
     val targetProteinGrams: Float,
-    val topRecommendation: MealRecommendation,
+    val topRecommendation: MealRecommendation?,
 )
 
 @Immutable
@@ -68,6 +82,7 @@ data class IntelligenceUiState(
     val selectedDateIso: String = LocalDate.now().toString(),
     val selectedMealType: MealType = MealType.BREAKFAST,
     val report: IntelligenceReport? = null,
+    val pinnedFoodKeys: ImmutableSet<String> = persistentSetOf(),
     val portionOverrides: ImmutableMap<String, ImmutableMap<Long, Float>> = persistentMapOf(),
     val lastDislikedFood: RecommendedFoodPortion? = null,
     val feedbackMessage: String? = null,
@@ -77,6 +92,8 @@ data class IntelligenceUiState(
 private data class StudioControlState(
     val manualMealType: MealType? = null,
     val variationSeed: Int = 0,
+    val swappedRecsById: Map<String, MealRecommendation> = emptyMap(),
+    val swappedOutIdsById: Map<String, Set<Long>> = emptyMap(),
     val portionOverrides: ImmutableMap<String, ImmutableMap<Long, Float>> = persistentMapOf(),
     val lastDislikedFood: RecommendedFoodPortion? = null,
     val feedbackMessage: String? = null,
@@ -96,7 +113,9 @@ private data class BaseRecommendationContext(
     val catalog: List<FoodItem>,
     val feedback: List<FoodFeedbackRecord>,
     val defaultMealType: MealType,
-    val defaultReport: IntelligenceReport,
+    val eatingProfile: UserEatingProfile,
+    val bloodLabFocusHints: Map<MicronutrientType, MicronutrientFocusHint>,
+    val bloodLabAboveRefNutrients: Set<MicronutrientType>,
 )
 
 private data class StudioReportSnapshot(
@@ -111,12 +130,19 @@ class IntelligenceViewModel @Inject constructor(
     private val nutritionRepository: NutritionRepository,
     private val preferencesDataStore: UserPreferencesDataStore,
     private val recommendationEngine: MealRecommendationEngine,
+    private val bloodLabAnalyticsEngine: BloodLabAnalyticsEngine = BloodLabAnalyticsEngine(BloodLabReferencePolicy()),
 ) : ViewModel() {
+
+    private val fallbackClassifier = FoodCulinaryClassifier()
+    private val fallbackLearner = UserEatingProfileLearner(MicronutrientReferencePolicy())
 
     private val selectedDateFlow = MutableStateFlow(LocalDate.now())
     private val studioControlFlow = MutableStateFlow(StudioControlState())
+    private val requestedDashboardMealsFlow = MutableStateFlow<Set<MealType>>(emptySet())
     private val feedbackSeq = AtomicLong(0L)
     private val isLoggingGuard = AtomicBoolean(false)
+    @Volatile
+    private var latestBaseContext: BaseRecommendationContext? = null
 
     // Atomic date-scoped triple that NEVER subscribes to water_logs so water taps never wake this pipeline!
     private val dateScopedDataFlow = selectedDateFlow.flatMapLatest { date ->
@@ -169,28 +195,48 @@ class IntelligenceViewModel @Inject constructor(
             replay = 1,
         )
 
+    private val sharedBloodLabsFlow = nutritionRepository.observeAllBloodLabSessionsWithMeasurements()
+        .shareIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(30_000),
+            replay = 1,
+        )
+
     // Base recommendation context independent of Studio manualMealType & variationSeed:
-    // learns eatingProfile and computes defaultMealType once, reused by both Dashboard card and Studio.
+    // learns eatingProfile, defaultMealType, and blood-lab synergy hints ONCE (never 4x).
     private val baseRecommendationContextFlow = combine(
         recommendationProfileFlow,
         dateScopedDataFlow,
         sharedCatalogFlow.filterNotNull(),
         sharedFeedbackFlow,
-    ) { profile, dateData, catalog, feedback ->
+        sharedBloodLabsFlow,
+    ) { args: Array<Any?> ->
+        val profile = args[0] as UserProfile
+        val dateData = args[1] as DateScopedData
+        @Suppress("UNCHECKED_CAST")
+        val catalog = args[2] as List<FoodItem>
+        @Suppress("UNCHECKED_CAST")
+        val feedback = args[3] as List<FoodFeedbackRecord>
+        @Suppress("UNCHECKED_CAST")
+        val labSessions = args[4] as List<BloodLabSessionWithMeasurements>
+
         val defaultMealType = recommendationEngine.inferDefaultMealType(
             dailySummary = dateData.summary,
             profile = profile,
+            nowTime = if (dateData.selectedDate == LocalDate.now()) LocalTime.now() else null,
         )
-        val defaultReport = recommendationEngine.generateRecommendations(
+        val labAnalysis = bloodLabAnalyticsEngine.analyze(
+            sessions = labSessions,
             profile = profile,
-            dailySummary = dateData.summary,
-            mealType = defaultMealType,
-            catalogFoods = catalog,
+            today = dateData.selectedDate,
+        )
+        val classified = fallbackClassifier.classifyCatalog(catalog)
+        val eatingProfile = fallbackLearner.learn(
+            profile = profile,
+            classifiedCatalog = classified,
             historicalLogs = dateData.logs,
             feedbackRecords = feedback,
             today = dateData.selectedDate,
-            variationSeed = 0,
-            maxResults = 4,
             recentSupplementLogs = dateData.recentSupplements,
         )
         BaseRecommendationContext(
@@ -199,9 +245,12 @@ class IntelligenceViewModel @Inject constructor(
             catalog = catalog,
             feedback = feedback,
             defaultMealType = defaultMealType,
-            defaultReport = defaultReport,
+            eatingProfile = eatingProfile,
+            bloodLabFocusHints = labAnalysis.softFocusHints,
+            bloodLabAboveRefNutrients = labAnalysis.aboveRefLimitHints.keys,
         )
-    }.flowOn(Dispatchers.Default)
+    }.onEach { latestBaseContext = it }
+        .flowOn(Dispatchers.Default)
         .shareIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(30_000),
@@ -209,46 +258,58 @@ class IntelligenceViewModel @Inject constructor(
         )
 
     /**
-     * Compact, isolated slice for DashboardScreen decoupled from Studio meal tabs, variationSeed,
-     * and portion overrides so Studio interactions never trigger 4x recomputation or Dashboard recomposition.
+     * Lazy compact slice for DashboardScreen: eagerly generates ONLY [BaseRecommendationContext.defaultMealType]
+     * (1x instead of 4x) and computes sibling meal pages on demand when the user swipes the pager.
      */
-    val dashboardCardState: StateFlow<DashboardIntelligenceCardState?> = baseRecommendationContextFlow
-        .map { ctx ->
-            val pages = MealType.entries.mapNotNull { candidateMeal ->
-                val mealReport = if (candidateMeal == ctx.defaultMealType) {
-                    ctx.defaultReport
-                } else {
-                    recommendationEngine.generateRecommendations(
-                        profile = ctx.profile,
-                        dailySummary = ctx.dateData.summary,
-                        mealType = candidateMeal,
-                        catalogFoods = ctx.catalog,
-                        historicalLogs = ctx.dateData.logs,
-                        feedbackRecords = ctx.feedback,
-                        today = ctx.dateData.selectedDate,
-                        variationSeed = 0,
-                        maxResults = 1,
-                        precomputedEatingProfile = ctx.defaultReport.eatingProfile,
-                    )
-                }
-                val topRec = mealReport.recommendations.firstOrNull() ?: return@mapNotNull null
-                DashboardMealRecommendationPage(
+    val dashboardCardState: StateFlow<DashboardIntelligenceCardState?> = combine(
+        baseRecommendationContextFlow,
+        requestedDashboardMealsFlow,
+    ) { ctx, requestedMeals ->
+        val pages = MealType.entries.map { candidateMeal ->
+            val budget = recommendationEngine.calculateMealBudget(
+                dailySummary = ctx.dateData.summary,
+                mealType = candidateMeal,
+                eatingProfile = ctx.eatingProfile,
+                dietStyle = ctx.profile.dietaryProfile.dietStyle,
+            )
+            val shouldCompute = candidateMeal == ctx.defaultMealType || candidateMeal in requestedMeals
+            val topRec = if (shouldCompute) {
+                recommendationEngine.generateRecommendations(
+                    profile = ctx.profile,
+                    dailySummary = ctx.dateData.summary,
                     mealType = candidateMeal,
-                    targetCalories = mealReport.budget.targetCalories,
-                    targetProteinGrams = mealReport.budget.targetProteinGrams,
-                    topRecommendation = topRec,
-                )
-            }
-            if (pages.isEmpty()) {
-                null
+                    catalogFoods = ctx.catalog,
+                    historicalLogs = ctx.dateData.logs,
+                    feedbackRecords = ctx.feedback,
+                    today = ctx.dateData.selectedDate,
+                    variationSeed = 0,
+                    maxResults = 1,
+                    precomputedEatingProfile = ctx.eatingProfile,
+                    recentSupplementLogs = ctx.dateData.recentSupplements,
+                    bloodLabFocusHints = ctx.bloodLabFocusHints,
+                    bloodLabAboveRefNutrients = ctx.bloodLabAboveRefNutrients,
+                ).recommendations.firstOrNull()
             } else {
-                DashboardIntelligenceCardState(
-                    defaultMealType = ctx.defaultMealType,
-                    maturity = ctx.defaultReport.eatingProfile.maturity,
-                    mealPages = pages.toImmutableList(),
-                )
+                null
             }
+            DashboardMealRecommendationPage(
+                mealType = candidateMeal,
+                targetCalories = budget.targetCalories,
+                targetProteinGrams = budget.targetProteinGrams,
+                topRecommendation = topRec,
+            )
         }
+        val hasDefaultContent = pages.any { it.mealType == ctx.defaultMealType && it.topRecommendation != null }
+        if (!hasDefaultContent && pages.all { it.topRecommendation == null }) {
+            null
+        } else {
+            DashboardIntelligenceCardState(
+                defaultMealType = ctx.defaultMealType,
+                maturity = ctx.eatingProfile.maturity,
+                mealPages = pages.toImmutableList(),
+            )
+        }
+    }
         .flowOn(Dispatchers.Default)
         .distinctUntilChanged()
         .stateIn(
@@ -257,28 +318,33 @@ class IntelligenceViewModel @Inject constructor(
             initialValue = null,
         )
 
+    fun requestDashboardMealPage(mealType: MealType) {
+        requestedDashboardMealsFlow.update { current ->
+            if (mealType in current) current else current + mealType
+        }
+    }
+
     // Studio-only report stream: switching meal tabs or refreshing alternatives runs 1x (reusing learned profile), never 4x!
     private val studioReportFlow = combine(
         baseRecommendationContextFlow,
         studioControlFlow.map { it.manualMealType to it.variationSeed }.distinctUntilChanged(),
     ) { ctx, (manualMeal, variationSeed) ->
         val mealType = manualMeal ?: ctx.defaultMealType
-        val report = if (mealType == ctx.defaultMealType && variationSeed == 0) {
-            ctx.defaultReport
-        } else {
-            recommendationEngine.generateRecommendations(
-                profile = ctx.profile,
-                dailySummary = ctx.dateData.summary,
-                mealType = mealType,
-                catalogFoods = ctx.catalog,
-                historicalLogs = ctx.dateData.logs,
-                feedbackRecords = ctx.feedback,
-                today = ctx.dateData.selectedDate,
-                variationSeed = variationSeed,
-                maxResults = 4,
-                precomputedEatingProfile = ctx.defaultReport.eatingProfile,
-            )
-        }
+        val report = recommendationEngine.generateRecommendations(
+            profile = ctx.profile,
+            dailySummary = ctx.dateData.summary,
+            mealType = mealType,
+            catalogFoods = ctx.catalog,
+            historicalLogs = ctx.dateData.logs,
+            feedbackRecords = ctx.feedback,
+            today = ctx.dateData.selectedDate,
+            variationSeed = variationSeed,
+            maxResults = 4,
+            precomputedEatingProfile = ctx.eatingProfile,
+            recentSupplementLogs = ctx.dateData.recentSupplements,
+            bloodLabFocusHints = ctx.bloodLabFocusHints,
+            bloodLabAboveRefNutrients = ctx.bloodLabAboveRefNutrients,
+        )
         StudioReportSnapshot(
             dateIso = ctx.dateData.selectedDate.toString(),
             mealType = mealType,
@@ -291,11 +357,20 @@ class IntelligenceViewModel @Inject constructor(
         return "$dateIso|${rec.id}|$foodHash"
     }
 
+    private val pinnedFoodKeysFlow = sharedFeedbackFlow
+        .map { list ->
+            list.asSequence()
+                .filter { it.status == FoodFeedbackStatus.PINNED }
+                .map { it.foodKey }
+                .toImmutableSet()
+        }
+        .distinctUntilChanged()
+
     private val resolvedReportFlow = combine(
         studioReportFlow,
-        studioControlFlow.map { it.portionOverrides }.distinctUntilChanged(),
-    ) { reportSnap, overrides ->
-        if (overrides.isEmpty()) {
+        studioControlFlow.map { it.swappedRecsById to it.portionOverrides }.distinctUntilChanged(),
+    ) { reportSnap, (swappedMap, overrides) ->
+        if (swappedMap.isEmpty() && overrides.isEmpty()) {
             reportSnap
         } else {
             val report = reportSnap.report
@@ -306,7 +381,8 @@ class IntelligenceViewModel @Inject constructor(
             val highSodium = report.eatingProfile.micronutrientSignals.any {
                 it.type == MicronutrientType.SODIUM && it.status == NutrientSignalStatus.ELEVATED_RECORDED
             }
-            val resolvedRecs = report.recommendations.map { rec ->
+            val resolvedRecs = report.recommendations.map { baseRec ->
+                val rec = swappedMap[baseRec.id] ?: baseRec
                 val recOverrides = overrides[overrideKey(reportSnap.dateIso, rec)] ?: overrides[rec.id]
                 if (recOverrides.isNullOrEmpty()) {
                     rec
@@ -327,12 +403,14 @@ class IntelligenceViewModel @Inject constructor(
     val uiState: StateFlow<IntelligenceUiState> = combine(
         resolvedReportFlow,
         studioControlFlow,
-    ) { reportSnap, control ->
+        pinnedFoodKeysFlow,
+    ) { reportSnap, control, pinnedKeys ->
         IntelligenceUiState(
             isLoading = false,
             selectedDateIso = reportSnap.dateIso,
             selectedMealType = reportSnap.mealType,
             report = reportSnap.report,
+            pinnedFoodKeys = pinnedKeys,
             portionOverrides = control.portionOverrides,
             lastDislikedFood = control.lastDislikedFood,
             feedbackMessage = control.feedbackMessage,
@@ -340,22 +418,40 @@ class IntelligenceViewModel @Inject constructor(
         )
     }.stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(30_000),
+        started = SharingStarted.WhileSubscribed(5_000),
         initialValue = IntelligenceUiState(),
     )
 
+    private var lastKnownToday: LocalDate = LocalDate.now()
+
     fun refreshToday() {
         val now = LocalDate.now()
-        if (selectedDateFlow.value != now) {
-            selectedDateFlow.value = now
-            studioControlFlow.update { it.copy(portionOverrides = persistentMapOf()) }
+        val prevToday = lastKnownToday
+        if (now != prevToday) {
+            lastKnownToday = now
+            if (selectedDateFlow.value == prevToday) {
+                selectedDateFlow.value = now
+                studioControlFlow.update {
+                    it.copy(
+                        swappedRecsById = emptyMap(),
+                        swappedOutIdsById = emptyMap(),
+                        portionOverrides = persistentMapOf(),
+                    )
+                }
+            }
         }
     }
 
     fun syncDate(date: LocalDate) {
         if (selectedDateFlow.value != date) {
             selectedDateFlow.value = date
-            studioControlFlow.update { it.copy(portionOverrides = persistentMapOf()) }
+            studioControlFlow.update {
+                it.copy(
+                    swappedRecsById = emptyMap(),
+                    swappedOutIdsById = emptyMap(),
+                    portionOverrides = persistentMapOf(),
+                )
+            }
         }
     }
 
@@ -363,6 +459,8 @@ class IntelligenceViewModel @Inject constructor(
         studioControlFlow.update {
             it.copy(
                 manualMealType = mealType,
+                swappedRecsById = emptyMap(),
+                swappedOutIdsById = emptyMap(),
                 portionOverrides = persistentMapOf(),
             )
         }
@@ -372,6 +470,8 @@ class IntelligenceViewModel @Inject constructor(
         studioControlFlow.update {
             it.copy(
                 manualMealType = mealType,
+                swappedRecsById = emptyMap(),
+                swappedOutIdsById = emptyMap(),
                 portionOverrides = persistentMapOf(),
             )
         }
@@ -381,6 +481,8 @@ class IntelligenceViewModel @Inject constructor(
         studioControlFlow.update {
             it.copy(
                 variationSeed = it.variationSeed + 1,
+                swappedRecsById = emptyMap(),
+                swappedOutIdsById = emptyMap(),
                 portionOverrides = persistentMapOf(),
             )
         }
@@ -419,6 +521,7 @@ class IntelligenceViewModel @Inject constructor(
 
     fun logRecommendation(
         recommendation: MealRecommendation,
+        emitStudioFeedback: Boolean = true,
         onLogged: (MealType, String) -> Unit = { _, _ -> },
     ) {
         if (!isLoggingGuard.compareAndSet(false, true)) return
@@ -447,14 +550,100 @@ class IntelligenceViewModel @Inject constructor(
                 nutritionRepository.recordRecommendationAccepted(
                     effective.items.map { Triple(it.feedbackKey, it.food.id.takeIf { id -> id > 0L }, it.food.name) },
                 )
-                studioControlFlow.update { it.copy(portionOverrides = persistentMapOf(), lastDislikedFood = null) }
+                studioControlFlow.update {
+                    it.copy(
+                        swappedRecsById = emptyMap(),
+                        swappedOutIdsById = emptyMap(),
+                        portionOverrides = persistentMapOf(),
+                        lastDislikedFood = null,
+                    )
+                }
                 val mealTitle = if (effective.mealType == MealType.SNACK) "Ara öğün" else effective.mealType.title
                 val msg = "$mealTitle eklendi (${NutraFormatters.formatInt(effective.totalCalories)} kcal)"
-                emitFeedback(msg)
+                if (emitStudioFeedback) {
+                    emitFeedback(msg)
+                }
                 onLogged(effective.mealType, msg)
             } finally {
                 isLoggingGuard.set(false)
             }
+        }
+    }
+
+    fun togglePinFood(portion: RecommendedFoodPortion) {
+        val nextPinned = portion.feedbackKey !in uiState.value.pinnedFoodKeys
+        viewModelScope.launch {
+            nutritionRepository.setFoodPinned(
+                foodKey = portion.feedbackKey,
+                foodId = portion.food.id.takeIf { it > 0L },
+                foodName = portion.food.name,
+                pinned = nextPinned,
+            )
+            emitFeedback(
+                if (nextPinned) {
+                    "${portion.food.name} önerilerde sabitlendi"
+                } else {
+                    "Sabitleme kaldırıldı"
+                },
+            )
+        }
+    }
+
+    fun swapRecommendationItem(
+        recommendation: MealRecommendation,
+        portion: RecommendedFoodPortion,
+    ) {
+        val ctx = latestBaseContext ?: return
+        val report = uiState.value.report ?: return
+        val currentRec = studioControlFlow.value.swappedRecsById[recommendation.id] ?: recommendation
+        val skipIds = studioControlFlow.value.swappedOutIdsById[recommendation.id].orEmpty() + portion.food.id
+        val dietaryLowMicros = report.eatingProfile.micronutrientSignals
+            .filter { it.status == NutrientSignalStatus.LOW_RECORDED }
+            .map { it.type }
+            .toSet()
+        val lowMicros = (dietaryLowMicros + ctx.bloodLabFocusHints.keys) - ctx.bloodLabAboveRefNutrients
+        val highSodium = report.eatingProfile.micronutrientSignals.any {
+            it.type == MicronutrientType.SODIUM && it.status == NutrientSignalStatus.ELEVATED_RECORDED
+        }
+
+        val swapped = recommendationEngine.swapRecommendationItem(
+            recommendation = currentRec,
+            replaceFoodId = portion.food.id,
+            profile = ctx.profile,
+            dailySummary = ctx.dateData.summary,
+            catalogFoods = ctx.catalog,
+            feedbackRecords = ctx.feedback,
+            eatingProfile = ctx.eatingProfile,
+            budget = report.budget,
+            lowMicronutrients = lowMicros,
+            highSodiumActive = highSodium,
+            bloodLabFocusHints = ctx.bloodLabFocusHints,
+            bloodLabAboveRefNutrients = ctx.bloodLabAboveRefNutrients,
+            skipFoodIds = skipIds,
+        )
+        if (swapped == null) {
+            emitFeedback("Aynı rolde başka uygun alternatif bulunamadı")
+            return
+        }
+        val oldOverrideKey = overrideKey(selectedDateFlow.value.toString(), currentRec)
+        val newFoodName = swapped.items
+            .firstOrNull { it.food.id !in currentRec.items.map { p -> p.food.id } }
+            ?.food?.name
+            ?: "Alternatif"
+        val feedbackId = feedbackSeq.incrementAndGet()
+        studioControlFlow.update { state ->
+            val nextOverrides = state.portionOverrides.toMutableMap().apply {
+                remove(oldOverrideKey)
+                remove(recommendation.id)
+            }
+            state.copy(
+                swappedRecsById = state.swappedRecsById + (recommendation.id to swapped),
+                swappedOutIdsById = state.swappedOutIdsById + (recommendation.id to skipIds),
+                portionOverrides = nextOverrides.toImmutableMap(),
+                lastDislikedFood = null,
+                feedbackMessage = "${portion.food.name} yerine $newFoodName önerildi",
+                feedbackEventId = feedbackId,
+            )
         }
     }
 

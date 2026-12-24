@@ -11,6 +11,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -18,9 +19,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nutra.app.core.common.NutraFormatters
+import com.nutra.app.core.designsystem.NutraBadge
 import com.nutra.app.core.designsystem.NutraButton
 import com.nutra.app.core.designsystem.NutraButtonSize
 import com.nutra.app.core.designsystem.NutraButtonStyle
@@ -29,7 +32,11 @@ import com.nutra.app.core.designsystem.NutraDivider
 import com.nutra.app.core.designsystem.NutraDot
 import com.nutra.app.core.designsystem.NutraTheme
 import com.nutra.app.domain.intelligence.HabitMaturity
+import com.nutra.app.domain.intelligence.MealRecommendation
+import com.nutra.app.domain.intelligence.RecommendedFoodPortion
 import com.nutra.app.domain.model.MealType
+import com.nutra.app.domain.model.ServingUnitLabels
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -40,6 +47,8 @@ fun DashboardIntelligenceCard(
     cardState: DashboardIntelligenceCardState,
     onOpenStudio: (MealType) -> Unit,
     modifier: Modifier = Modifier,
+    onRequestMealPage: (MealType) -> Unit = {},
+    onQuickLogRecommendation: ((MealRecommendation) -> Unit)? = null,
 ) {
     val pages = cardState.mealPages
     if (pages.isEmpty()) return
@@ -62,6 +71,9 @@ fun DashboardIntelligenceCard(
     }
 
     val currentMealType = pages.getOrNull(pagerState.currentPage)?.mealType ?: cardState.defaultMealType
+    LaunchedEffect(currentMealType) {
+        onRequestMealPage(currentMealType)
+    }
     val subtitleText = when (cardState.maturity) {
         HabitMaturity.NONE -> "Hedeflerine göre dengeli öğün önerileri"
         HabitMaturity.EARLY -> "Alışkanlıklarını öğrenmeye başladık"
@@ -141,50 +153,116 @@ fun DashboardIntelligenceCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
-                        text = "${NutraFormatters.formatInt(topRec.totalCalories)} kcal · ${NutraFormatters.formatInt(topRec.totalProtein.roundToInt())} g protein",
-                        style = NutraTheme.typography.caption,
-                        color = colors.textSecondary,
-                        maxLines = 1,
-                    )
-                }
-
-                NutraDivider()
-
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    topRec.items.forEach { portion ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = portion.food.name,
-                                style = NutraTheme.typography.body,
-                                color = colors.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f).padding(end = 12.dp),
-                            )
-                            Text(
-                                text = "${portion.totalGrams.roundToInt()} ${portion.food.displayUnitSuffix}",
-                                style = NutraTheme.typography.caption,
-                                color = colors.textSecondary,
-                                maxLines = 1,
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (topRec != null) {
+                                "${NutraFormatters.formatInt(topRec.totalCalories)} kcal · ${NutraFormatters.formatInt(topRec.totalProtein.roundToInt())} g P"
+                            } else {
+                                "~${NutraFormatters.formatInt(page.targetCalories)} kcal hedef"
+                            },
+                            style = NutraTheme.typography.caption,
+                            color = colors.textSecondary,
+                            maxLines = 1,
+                        )
+                        if (topRec != null) {
+                            NutraBadge(
+                                text = "%${topRec.fitScore}",
+                                color = colors.onAccentSoft,
+                                container = colors.accentSoft,
                             )
                         }
                     }
                 }
+
+                NutraDivider()
+
+                if (topRec != null) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        topRec.items.forEach { portion ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = portion.food.name,
+                                    style = NutraTheme.typography.body,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                                )
+                                Text(
+                                    text = formatDashboardPortionQuantity(portion),
+                                    style = NutraTheme.typography.caption,
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "${page.mealType.title} önerisi hazırlanıyor…",
+                        style = NutraTheme.typography.caption,
+                        color = colors.textTertiary,
+                        maxLines = 1,
+                    )
+                }
             }
         }
 
-        NutraButton(
-            text = "Önerileri gör",
-            onClick = { onOpenStudio(currentMealType) },
-            style = NutraButtonStyle.Secondary,
-            size = NutraButtonSize.Small,
-            trailingIcon = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-            modifier = Modifier.fillMaxWidth(),
-        )
+        val currentTopRec = pages.getOrNull(pagerState.currentPage)?.topRecommendation
+        if (currentTopRec != null && onQuickLogRecommendation != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                NutraButton(
+                    text = "Ekle",
+                    onClick = { onQuickLogRecommendation(currentTopRec) },
+                    style = NutraButtonStyle.Primary,
+                    size = NutraButtonSize.Small,
+                    leadingIcon = Icons.Rounded.Add,
+                    hapticFeedback = HapticFeedbackType.Confirm,
+                    modifier = Modifier.weight(0.45f),
+                )
+                NutraButton(
+                    text = "Önerileri gör",
+                    onClick = { onOpenStudio(currentMealType) },
+                    style = NutraButtonStyle.Secondary,
+                    size = NutraButtonSize.Small,
+                    trailingIcon = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    modifier = Modifier.weight(0.55f),
+                )
+            }
+        } else {
+            NutraButton(
+                text = "Önerileri gör",
+                onClick = { onOpenStudio(currentMealType) },
+                style = NutraButtonStyle.Secondary,
+                size = NutraButtonSize.Small,
+                trailingIcon = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+private fun formatDashboardPortionQuantity(portion: RecommendedFoodPortion): String {
+    val suffix = portion.food.displayUnitSuffix
+    val cleanLabel = portion.unitLabel.trim()
+    val grams = portion.totalGrams.roundToInt()
+    return when {
+        ServingUnitLabels.isRawUnitLabel(cleanLabel) -> "$grams $suffix"
+        abs(portion.multiplier - 1f) < 0.01f && cleanLabel.startsWith("1 ") ->
+            "$cleanLabel ($grams $suffix)"
+        cleanLabel.startsWith("1 ") ->
+            "${NutraFormatters.formatMultiplier(portion.multiplier)} ${cleanLabel.removePrefix("1 ")} ($grams $suffix)"
+        else ->
+            "${NutraFormatters.formatMultiplier(portion.multiplier)}x $cleanLabel ($grams $suffix)"
     }
 }

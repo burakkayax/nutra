@@ -10,8 +10,11 @@ import com.nutra.app.domain.bloodlab.BloodLabAnalysisResult
 import com.nutra.app.domain.bloodlab.BloodLabAnalyticsEngine
 import com.nutra.app.domain.bloodlab.BloodLabReferencePolicy
 import com.nutra.app.domain.metabolism.AdaptiveMetabolismEngine
+import com.nutra.app.domain.metabolism.CalorieProposalAndProjectionPolicy
 import com.nutra.app.domain.metabolism.CalorieTargetProposal
 import com.nutra.app.domain.metabolism.MetabolismAnalysisResult
+import com.nutra.app.domain.metabolism.TargetEtaRange
+import com.nutra.app.domain.metabolism.WeightProjectionPoint
 import com.nutra.app.domain.micronutrient.MicronutrientAnalyticsEngine
 import com.nutra.app.domain.micronutrient.MicronutrientRangeAnalysis
 import com.nutra.app.domain.micronutrient.MicronutrientReferencePolicy
@@ -21,6 +24,7 @@ import com.nutra.app.domain.model.BloodLabRangeOption
 import com.nutra.app.domain.model.BloodLabSessionWithMeasurements
 import com.nutra.app.domain.model.DailyAnalyticsPoint
 import com.nutra.app.domain.model.DietaryProfile
+import com.nutra.app.domain.model.FastingState
 import com.nutra.app.domain.model.GoalType
 import com.nutra.app.domain.model.MacroGoals
 import com.nutra.app.domain.model.MetabolismSnapshotRecord
@@ -317,19 +321,31 @@ class AnalyticsViewModel @Inject constructor(
         }
         .distinctUntilChanged()
 
+    private val latestMetabolismProfileFlow: StateFlow<UserProfile> = metabolismProfileInputFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(30_000),
+            initialValue = preferencesDataStore.currentCachedProfile() ?: UserProfile(),
+        )
+
+    private val warmStartSnapshotFlow = todayFlow.flatMapLatest { end ->
+        val lookbackStartIso = end.minusDays(AdaptiveMetabolismEngine.LOOKBACK_DAYS - 1).toString()
+        nutritionRepository.observeMetabolismSnapshots().map { list ->
+            list.lastOrNull { it.dateIso < lookbackStartIso }
+        }
+    }.distinctUntilChanged()
+
     val metabolismAnalysis: StateFlow<MetabolismAnalysisResult?> = combine(
-        metabolismProfileInputFlow,
-        metabolismIntakeFlow,
-        sharedWeightEntriesFlow,
-        nutritionRepository.observeGoalHistory(),
-        todayFlow,
-    ) { profile, intakeDays, weights, goalHistory, today ->
+        combine(metabolismProfileInputFlow, metabolismIntakeFlow, sharedWeightEntriesFlow, ::Triple),
+        combine(nutritionRepository.observeGoalHistory(), warmStartSnapshotFlow, todayFlow, ::Triple),
+    ) { (profile, intakeDays, weights), (goalHistory, warmStart, today) ->
         adaptiveMetabolismEngine.analyze(
             profile = profile,
             intakeObservations = intakeDays,
             weightEntries = weights,
             goalHistory = goalHistory,
             today = today,
+            warmStartSnapshot = warmStart,
         )
     }.distinctUntilChanged()
         .flowOn(Dispatchers.Default)
@@ -394,24 +410,53 @@ class AnalyticsViewModel @Inject constructor(
             UserProfile(
                 sex = p.sex,
                 age = p.age,
+                currentWeightKg = p.currentWeightKg,
+                goalType = p.goalType,
                 goals = p.goals.copy(waterMl = 2500),
-                dietaryProfile = DietaryProfile(specialHealthGuardrail = p.dietaryProfile.specialHealthGuardrail),
+                dietaryProfile = DietaryProfile(
+                    dietStyle = p.dietaryProfile.dietStyle,
+                    specialHealthGuardrail = p.dietaryProfile.specialHealthGuardrail,
+                ),
                 micronutrientGoalOverrides = p.micronutrientGoalOverrides,
             )
         }
         .distinctUntilChanged()
+
+    private val preLabNutritionContextFlow = todayFlow.flatMapLatest { today ->
+        val start = today.minusDays(180L)
+        combine(
+            nutritionRepository.observeMealMicroRowsInRange(start, today),
+            nutritionRepository.observeSupplementLogsInRange(start, today),
+        ) { mealRows, suppLogs ->
+            mealRows to suppLogs
+        }
+    }
 
     val bloodLabAnalysis: StateFlow<BloodLabAnalysisResult> = combine(
         nutritionRepository.observeAllBloodLabSessionsWithMeasurements(),
         microProfileInputFlow,
         bloodLabRangeFlow,
         todayFlow,
-    ) { sessions, profile, rangeOpt, today ->
+        allSupplementDefinitions,
+        preLabNutritionContextFlow,
+    ) { args: Array<Any?> ->
+        @Suppress("UNCHECKED_CAST")
+        val sessions = args[0] as List<BloodLabSessionWithMeasurements>
+        val profile = args[1] as UserProfile
+        val rangeOpt = args[2] as BloodLabRangeOption
+        val today = args[3] as LocalDate
+        @Suppress("UNCHECKED_CAST")
+        val supplements = args[4] as List<SupplementDefinition>
+        @Suppress("UNCHECKED_CAST")
+        val preLabPair = args[5] as Pair<List<com.nutra.app.core.database.MealLogFoodMicroRow>, List<com.nutra.app.domain.model.SupplementLogEntry>>
         bloodLabAnalyticsEngine.analyze(
             sessions = sessions,
             profile = profile,
             rangeOption = rangeOpt,
             today = today,
+            activeSupplements = supplements,
+            preLabMealRows = preLabPair.first,
+            preLabSupplementLogs = preLabPair.second,
         )
     }.distinctUntilChanged()
         .flowOn(Dispatchers.Default)
@@ -437,13 +482,15 @@ class AnalyticsViewModel @Inject constructor(
         rangeMicronutrientDataFlow,
         microProfileInputFlow,
         bloodLabAnalysis.map { it.softFocusHints }.distinctUntilChanged(),
-    ) { (option, mealRows, suppLogs), profile, focusHints ->
+        todayFlow,
+    ) { (option, mealRows, suppLogs), profile, focusHints, today ->
         micronutrientAnalyticsEngine.analyze(
             mealRows = mealRows,
             supplementLogs = suppLogs,
             profile = profile,
             rangeDays = option.days,
             focusHintsByNutrient = focusHints,
+            todayIso = today.toString(),
         )
     }.distinctUntilChanged()
         .flowOn(Dispatchers.Default)
@@ -531,15 +578,31 @@ class AnalyticsViewModel @Inject constructor(
     fun logNewWeight(
         weightKg: Float,
         scope: AnalyticsFeedbackScope = AnalyticsFeedbackScope.ANALYTICS_ROOT,
+        dateIso: String? = null,
     ) {
         if (!weightKg.isFinite()) return
         val safeWeight = weightKg.coerceIn(BodyMetricBounds.MIN_WEIGHT_KG, BodyMetricBounds.MAX_WEIGHT_KG)
+        val today = LocalDate.now()
+        val targetDate = if (dateIso.isNullOrBlank()) {
+            today
+        } else {
+            val parsed = runCatching { LocalDate.parse(dateIso.trim()) }.getOrNull()
+            if (parsed == null || parsed.isAfter(today)) {
+                emitFeedback(scope, "Geçerli ve bugünden ileri olmayan bir tartı tarihi seç.")
+                return
+            }
+            parsed
+        }
         viewModelScope.launch {
-            val today = LocalDate.now()
             todayFlow.value = today
-            nutritionRepository.logWeight(today.toString(), safeWeight)
+            nutritionRepository.logWeight(targetDate.toString(), safeWeight)
             showWeightDialogFlow.value = false
-            emitFeedback(scope, "${NutraFormatters.formatKg(safeWeight)} kg tartı kaydedildi")
+            val msg = if (targetDate == today) {
+                "${NutraFormatters.formatKg(safeWeight)} kg tartı kaydedildi"
+            } else {
+                "${NutraFormatters.formatShortDate(targetDate.toString(), today.toString())} · ${NutraFormatters.formatKg(safeWeight)} kg tartı kaydedildi"
+            }
+            emitFeedback(scope, msg)
         }
     }
 
@@ -590,7 +653,7 @@ class AnalyticsViewModel @Inject constructor(
                 val profile = preferencesDataStore.getSnapshot()
                 val todayIso = LocalDate.now().toString()
                 nutritionRepository.approveAdaptiveCalorieProposal(
-                    proposedGoals = proposal.proposedGoals,
+                    proposedGoals = proposal.proposedGoals.copy(waterMl = profile.goals.waterMl),
                     profile = profile,
                     todayIso = todayIso,
                 )
@@ -606,6 +669,7 @@ class AnalyticsViewModel @Inject constructor(
                                 confidenceScore = analysis.confidenceScore,
                                 qualityLevel = analysis.dataQuality.level.name,
                                 updatedAtMillis = System.currentTimeMillis(),
+                                kalmanStateJson = analysis.warmStartStateJson,
                             ),
                         ),
                     )
@@ -632,6 +696,26 @@ class AnalyticsViewModel @Inject constructor(
                 isUpdatingProposal.set(false)
             }
         }
+    }
+
+    fun simulateWhatIfProjection(
+        dailyCaloriesKcal: Int,
+    ): Pair<ImmutableList<WeightProjectionPoint>, TargetEtaRange?>? {
+        val analysis = metabolismAnalysis.value ?: return null
+        val profile = latestMetabolismProfileFlow.value
+        val safeKcal = dailyCaloriesKcal.coerceIn(1000, 6000)
+        val today = runCatching { LocalDate.parse(analysis.analysisDateIso) }.getOrDefault(LocalDate.now())
+        val (curve, eta) = CalorieProposalAndProjectionPolicy.projectDynamicWeight(
+            profile = profile,
+            targetWeightKg = analysis.targetWeightKg,
+            startWeightKg = analysis.currentTrendWeightKg,
+            estimatedTdee = analysis.estimatedTdeeKcal,
+            uncertaintyKcal = analysis.uncertaintyKcal,
+            projectedIntakeKcal = safeKcal,
+            dataQuality = analysis.dataQuality,
+            today = today,
+        )
+        return curve.toImmutableList() to eta
     }
 
     fun updateMicronutrientGoalOverride(type: MicronutrientType, customTarget: Float?) {
@@ -663,6 +747,8 @@ class AnalyticsViewModel @Inject constructor(
             }.onSuccess {
                 val action = if (existing == null) "eklendi" else "güncellendi"
                 emitFeedback(AnalyticsFeedbackScope.SUPPLEMENT_MANAGER, "$name takviyesi $action")
+            }.onFailure {
+                emitFeedback(AnalyticsFeedbackScope.SUPPLEMENT_MANAGER, "Takviye kaydedilemedi. Değerleri kontrol edip tekrar dene.")
             }
         }
     }
@@ -696,6 +782,7 @@ class AnalyticsViewModel @Inject constructor(
         note: String?,
         entries: List<BloodLabEntryDraft>,
         existing: BloodLabSessionWithMeasurements?,
+        fastingState: FastingState = FastingState.UNSPECIFIED,
     ) {
         viewModelScope.launch {
             runCatching {
@@ -706,6 +793,7 @@ class AnalyticsViewModel @Inject constructor(
                     entries = entries,
                     existingSessionId = existing?.session?.id,
                     existingSessionUid = existing?.session?.uid,
+                    fastingState = fastingState,
                 )
                 preferencesDataStore.updateHideBloodLabCardOnAnalytics(false)
             }.onSuccess {
@@ -714,6 +802,11 @@ class AnalyticsViewModel @Inject constructor(
                 emitFeedback(
                     AnalyticsFeedbackScope.BLOOD_LAB_DETAIL,
                     "${NutraFormatters.formatFullDate(dateIso)} kan tahlili $verb (${entries.size} değer)",
+                )
+            }.onFailure {
+                emitFeedback(
+                    AnalyticsFeedbackScope.BLOOD_LAB_DETAIL,
+                    "Kan tahlili kaydedilemedi. Değerleri kontrol edip tekrar dene.",
                 )
             }
         }

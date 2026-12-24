@@ -71,6 +71,7 @@ import com.nutra.app.core.designsystem.NutraSkeletonBar
 import com.nutra.app.core.designsystem.NutraTextField
 import com.nutra.app.core.designsystem.NutraTheme
 import com.nutra.app.core.designsystem.rememberSkeletonPulseAlpha
+import com.nutra.app.domain.model.AllergenTag
 import com.nutra.app.domain.model.FoodCategory
 import com.nutra.app.domain.model.FoodItem
 import com.nutra.app.domain.model.MealType
@@ -79,6 +80,8 @@ import com.nutra.app.domain.model.SmartComboSuggestion
 import com.nutra.app.feature.dashboard.LoggingSheetUiState
 import kotlin.math.roundToInt
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableSet
+import kotlinx.collections.immutable.persistentSetOf
 
 private val NON_ALL_FOOD_CATEGORIES = FoodCategory.entries.filter { it != FoodCategory.ALL }
 
@@ -119,6 +122,7 @@ internal fun CatalogAndSmartComboTab(
             selectedCategory = state.selectedCategory,
             favoritesOnly = state.favoritesOnly,
             hasStrictDietaryGuardrail = state.hasStrictDietaryGuardrail,
+            excludedAllergens = state.excludedAllergens,
             activeMeal = activeMeal,
             listState = listState,
             onSelectCategory = onSelectCategory,
@@ -294,6 +298,7 @@ private fun CatalogFoodResultsList(
     selectedCategory: FoodCategory,
     favoritesOnly: Boolean,
     hasStrictDietaryGuardrail: Boolean,
+    excludedAllergens: ImmutableSet<AllergenTag> = persistentSetOf(),
     activeMeal: MealType,
     listState: LazyListState,
     onSelectCategory: (FoodCategory) -> Unit,
@@ -442,9 +447,17 @@ private fun CatalogFoodResultsList(
                 key = { _, item -> item.id },
                 contentType = { _, _ -> "food_row" },
             ) { index, food ->
+                val matchedAllergens = remember(food.allergens, excludedAllergens) {
+                    if (excludedAllergens.isEmpty() || food.allergens.isEmpty()) {
+                        ""
+                    } else {
+                        food.allergens.filter { it in excludedAllergens }.joinToString(", ") { it.title }
+                    }
+                }
                 CatalogFoodRow(
                     food = food,
                     showUnverifiedBadge = hasStrictDietaryGuardrail && food.isCustom && !food.allergenVerified,
+                    allergenWarningText = matchedAllergens.takeIf { it.isNotEmpty() },
                     showBottomDivider = index < rankedFoods.lastIndex,
                     onSelectFood = onSelectFood,
                     onToggleFavorite = onToggleFavorite,
@@ -493,6 +506,7 @@ private fun CatalogLoadingSkeletonRows() {
 private fun CatalogFoodRow(
     food: FoodItem,
     showUnverifiedBadge: Boolean,
+    allergenWarningText: String? = null,
     showBottomDivider: Boolean,
     onSelectFood: (FoodItem) -> Unit,
     onToggleFavorite: (FoodItem) -> Unit,
@@ -578,6 +592,22 @@ private fun CatalogFoodRow(
                     color = NutraTheme.colors.textTertiary,
                     maxLines = 1,
                 )
+                if (allergenWarningText != null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(NutraTheme.shapes.pill)
+                            .background(NutraTheme.colors.warningSoft)
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = "Alerjen uyarısı: $allergenWarningText",
+                            style = NutraTheme.typography.caption,
+                            color = NutraTheme.colors.warningText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
                 if (showUnverifiedBadge) {
                     Text(
                         text = "Özel besin · Alerjen etiketi doğrulanmadı",

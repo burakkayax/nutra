@@ -1,13 +1,13 @@
 package com.nutra.app.domain.metabolism
 
 import com.nutra.app.core.common.NutraFormatters
+import com.nutra.app.domain.model.GoalHistoryEntry
 import com.nutra.app.domain.model.GoalType
 import com.nutra.app.domain.model.UserProfile
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import java.time.LocalDate
 import kotlin.math.abs
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -29,6 +29,7 @@ internal object PlateauDiagnosticEvaluator {
         avgIntake28: Int?,
         currentTrendWeightKg: Float,
         today: LocalDate,
+        goalHistory: List<GoalHistoryEntry> = emptyList(),
     ): PlateauAssessment {
         if (profile.goalType == GoalType.MAINTAIN) {
             return PlateauAssessment(
@@ -78,6 +79,12 @@ internal object PlateauDiagnosticEvaluator {
         var olsSumY = 0.0
         var olsSumXX = 0.0
         var olsSumXY = 0.0
+        val progressThresholdKg = if (profile.goalType == GoalType.LOSE_WEIGHT) {
+            (currentTrendWeightKg * 0.003f).coerceIn(0.20f, 0.35f)
+        } else {
+            (currentTrendWeightKg * 0.002f).coerceIn(0.15f, 0.25f)
+        }
+        var worstEndpointProgress = 0f
         for (daysBack in 0..35) {
             val pastDate = endDate.minusDays(daysBack.toLong())
             val pastWeight = dailyTrendByDate[pastDate]
@@ -113,9 +120,11 @@ internal object PlateauDiagnosticEvaluator {
                 GoalType.GAIN_MUSCLE -> endWeight - pastWeight
                 GoalType.MAINTAIN -> 0f
             }
-            val effectiveProgress = min(modeledProgressTowardGoal, endpointProgressTowardGoal)
-            if (effectiveProgress < 0.25f) {
+            // Blended OLS + endpoint progress prevents early false alarms on transient bumps or whooshes
+            val effectiveProgress = 0.65f * modeledProgressTowardGoal + 0.35f * endpointProgressTowardGoal
+            if (effectiveProgress < progressThresholdKg) {
                 stallDays = daysBack
+                worstEndpointProgress = endpointProgressTowardGoal
             } else {
                 break
             }
@@ -189,11 +198,17 @@ internal object PlateauDiagnosticEvaluator {
             )
         }
 
-        // Hypothesis 4: Actual logged intake diverging from goal
+        // Hypothesis 4: Actual logged intake diverging from the goal active during the stall window
+        val activeStallGoalCalories = resolveMedianGoalCaloriesInWindow(
+            goalHistory = goalHistory,
+            startDate = stallStart,
+            endDate = endDate,
+            fallbackCalories = profile.goals.calories,
+        )
         val goalMismatchKcal = if (stallAvgIntake != null) {
             when (profile.goalType) {
-                GoalType.LOSE_WEIGHT -> stallAvgIntake - profile.goals.calories
-                GoalType.GAIN_MUSCLE -> profile.goals.calories - stallAvgIntake
+                GoalType.LOSE_WEIGHT -> stallAvgIntake - activeStallGoalCalories
+                GoalType.GAIN_MUSCLE -> activeStallGoalCalories - stallAvgIntake
                 GoalType.MAINTAIN -> 0
             }
         } else {
@@ -234,11 +249,18 @@ internal object PlateauDiagnosticEvaluator {
 
         factors.sortByDescending { it.likelihoodScore }
 
+        // Normalize factor likelihood scores so they sum to 1.0 (100%)
+        val totalRawScore = factors.sumOf { it.likelihoodScore.toDouble() }.coerceAtLeast(1e-6)
+        val normalizedFactors = factors.map { f ->
+            f.copy(likelihoodScore = (f.likelihoodScore / totalRawScore).toFloat())
+        }
+
+        val isDriftingOpposite = worstEndpointProgress < -0.4f
         val recommendsWaiting = !hasStrongEvidence
-        val headline = if (recommendsWaiting) {
-            "Son $stallDays gündür kilo sabit — acele etme"
-        } else {
-            "Son $stallDays gündür belirgin kilo platosu"
+        val headline = when {
+            isDriftingOpposite -> "Son $stallDays gündür kilo hedefin tersi yönde"
+            recommendsWaiting -> "Son $stallDays gündür kilo sabit — acele etme"
+            else -> "Son $stallDays gündür belirgin kilo platosu"
         }
         val explanation = if (recommendsWaiting) {
             "Tartıdaki durağanlık mutlaka metabolizmanın yavaşladığı anlamına gelmez. Mevcut verilerde su tutulması, kayıt düzeni veya tartı sıklığı gibi etkenler öne çıkıyor; kalori hedefini hemen düşürmeden 1 hafta daha gözlemlemek daha güvenilir."
@@ -246,13 +268,47 @@ internal object PlateauDiagnosticEvaluator {
             "Düzenli öğün ve tartı kayıtlarına rağmen 3 haftadır kilo trendi yatay seyrediyor. Günlük adım/aktivite düzeyini kontrol edebilir veya yukarıdaki ölçülü kalori güncellemesini değerlendirebilirsin."
         }
 
+        val actionSuggestion = when (normalizedFactors.firstOrNull()?.type) {
+            PlateauFactorType.WATER_RETENTION_NOISE -> "Sodyum ve su alımını 4–5 gün düzenli takip edip sabah aç tartılarını karşılaştır."
+            PlateauFactorType.INCOMPLETE_LOGGING -> "3 gün boyunca atıştırmalık, sos ve yağlar dahil her öğünü eksiksiz kaydet."
+            PlateauFactorType.SPARSE_WEIGH_INS -> "Haftada en az 3–4 sabah aynı saatte tartılarak gerçek eğilimi netleştir."
+            PlateauFactorType.INTAKE_GOAL_MISMATCH -> "Hedefi değiştirmeden önce 7 gün mevcut günlük kalori hedefine yaklaşmayı dene."
+            PlateauFactorType.METABOLIC_OR_ACTIVITY_SHIFT -> "Günlük adım/hareket düzeyini gözden geçir veya kontrollü bir hedef güncellemesi/diyet molası değerlendir."
+            null -> null
+        }
+
         return PlateauAssessment(
             isStalled = true,
             stallDurationDays = stallDays,
             headline = headline,
             explanation = explanation,
-            factors = factors.toImmutableList(),
+            factors = normalizedFactors.toImmutableList(),
             recommendsWaiting = recommendsWaiting,
+            actionSuggestion = actionSuggestion,
         )
+    }
+
+    private fun resolveMedianGoalCaloriesInWindow(
+        goalHistory: List<GoalHistoryEntry>,
+        startDate: LocalDate,
+        endDate: LocalDate,
+        fallbackCalories: Int,
+    ): Int {
+        if (goalHistory.isEmpty()) return fallbackCalories
+        val sorted = goalHistory
+            .mapNotNull { entry ->
+                val date = runCatching { LocalDate.parse(entry.effectiveDateIso) }.getOrNull() ?: return@mapNotNull null
+                Triple(date, entry.timestampMillis, entry.calories)
+            }
+            .sortedWith(compareBy<Triple<LocalDate, Long, Int>> { it.first }.thenBy { it.second })
+        if (sorted.isEmpty()) return fallbackCalories
+        val dailyGoals = ArrayList<Float>(28)
+        var d = startDate
+        while (!d.isAfter(endDate)) {
+            val active = sorted.lastOrNull { !it.first.isAfter(d) }?.third ?: fallbackCalories
+            dailyGoals.add(active.toFloat())
+            d = d.plusDays(1)
+        }
+        return if (dailyGoals.isEmpty()) fallbackCalories else WeightSignalProcessor.medianFloat(dailyGoals).roundToInt()
     }
 }

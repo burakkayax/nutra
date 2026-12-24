@@ -47,6 +47,7 @@ import com.nutra.app.core.designsystem.NutraNumericInputDialog
 import com.nutra.app.core.designsystem.NutraStepperButton
 import com.nutra.app.core.designsystem.NutraTheme
 import com.nutra.app.domain.usecase.BodyMetricBounds
+import java.time.LocalDate
 import kotlin.math.roundToInt
 
 private val WEIGHT_QUICK_DELTAS = listOf(-1.0f, -0.5f, 0.5f, 1.0f)
@@ -55,10 +56,18 @@ private val WEIGHT_QUICK_DELTAS = listOf(-1.0f, -0.5f, 0.5f, 1.0f)
 internal fun LogWeightDialog(
     initialWeight: Float,
     onDismiss: () -> Unit,
-    onSave: (Float) -> Unit,
+    onSave: (Float, String) -> Unit,
+    todayIso: String = LocalDate.now().toString(),
 ) {
     val colors = NutraTheme.colors
     val haptic = LocalHapticFeedback.current
+    val today = remember(todayIso) { runCatching { LocalDate.parse(todayIso) }.getOrDefault(LocalDate.now()) }
+    var selectedDateIso by rememberSaveable(todayIso) { mutableStateOf(today.toString()) }
+    val selectedDate = remember(selectedDateIso, today) {
+        runCatching { LocalDate.parse(selectedDateIso) }.getOrDefault(today).let {
+            if (it.isAfter(today)) today else it
+        }
+    }
     var weight by rememberSaveable(initialWeight) {
         mutableFloatStateOf(
             initialWeight.coerceIn(BodyMetricBounds.MIN_WEIGHT_KG, BodyMetricBounds.MAX_WEIGHT_KG),
@@ -88,9 +97,9 @@ internal fun LogWeightDialog(
     NutraDialog(
         onDismissRequest = onDismiss,
         title = "Tartı ekle",
-        message = "Bugünkü kilonu kaydederek trend eğrini güncel tut.",
+        message = "Seçili gün için kilonu kaydederek trend eğrini güncel tut.",
         confirmText = "Kaydet",
-        onConfirm = { onSave(weight) },
+        onConfirm = { onSave(weight, selectedDate.toString()) },
         dismissText = "Vazgeç",
         onDismiss = onDismiss,
     ) {
@@ -98,6 +107,62 @@ internal fun LogWeightDialog(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                NutraStepperButton(
+                    icon = NutraIcons.Remove,
+                    contentDescription = "Önceki gün",
+                    onClick = { selectedDateIso = selectedDate.minusDays(1).toString() },
+                    size = NutraButtonSize.Small.height,
+                    containerColor = colors.surfaceMuted,
+                )
+                Surface(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        selectedDateIso = today.toString()
+                    },
+                    shape = NutraTheme.shapes.pill,
+                    color = if (selectedDate == today) colors.ink else colors.surfaceMuted,
+                    contentColor = if (selectedDate == today) colors.onInk else colors.textPrimary,
+                    modifier = Modifier.weight(1f).heightIn(min = NutraButtonSize.Small.height),
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
+                        Text(
+                            text = if (selectedDate == today) "Bugün" else NutraFormatters.formatShortDate(selectedDate.toString(), today.toString()),
+                            style = NutraTheme.typography.labelSmall,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                Surface(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        selectedDateIso = today.minusDays(1).toString()
+                    },
+                    shape = NutraTheme.shapes.pill,
+                    color = if (selectedDate == today.minusDays(1)) colors.ink else colors.surfaceMuted,
+                    contentColor = if (selectedDate == today.minusDays(1)) colors.onInk else colors.textPrimary,
+                    modifier = Modifier.weight(0.7f).heightIn(min = NutraButtonSize.Small.height),
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
+                        Text(text = "Dün", style = NutraTheme.typography.labelSmall, maxLines = 1)
+                    }
+                }
+                NutraStepperButton(
+                    icon = Icons.Rounded.Add,
+                    contentDescription = "Sonraki gün",
+                    onClick = {
+                        val next = selectedDate.plusDays(1)
+                        if (!next.isAfter(today)) selectedDateIso = next.toString()
+                    },
+                    enabled = selectedDate.isBefore(today),
+                    size = NutraButtonSize.Small.height,
+                    containerColor = colors.surfaceMuted,
+                )
+            }
             val reducedMotion = NutraTheme.reducedMotion
             val weightPillInteraction = remember { MutableInteractionSource() }
             val isWeightPillPressed by weightPillInteraction.collectIsPressedAsState()

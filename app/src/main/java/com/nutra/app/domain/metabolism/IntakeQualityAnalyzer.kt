@@ -1,5 +1,6 @@
 package com.nutra.app.domain.metabolism
 
+import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 import kotlin.math.max
@@ -10,6 +11,9 @@ internal data class IntakeQualitySummary(
     val dayValidityByDate: Map<LocalDate, DayIntakeValidity>,
     val avgIntake28: Int?,
     val avgIntake14: Int?,
+    val completeIntakeCount14: Int,
+    val weekdayAvgIntakeKcal: Int?,
+    val weekendAvgIntakeKcal: Int?,
     val dataQuality: DataQualityReport,
 )
 
@@ -49,6 +53,10 @@ internal object IntakeQualityAnalyzer {
         var completeCalSum28 = 0L
         var completeCalSum14 = 0L
         var completeCalCount14 = 0
+        var weekdayCalSum = 0L
+        var weekdayCount = 0
+        var weekendCalSum = 0L
+        var weekendCount = 0
 
         var cursor = lookbackStart
         while (!cursor.isAfter(yesterday)) {
@@ -60,6 +68,14 @@ internal object IntakeQualityAnalyzer {
                 if (validity == DayIntakeValidity.COMPLETE && obs != null) {
                     completeIntakeLast28++
                     completeCalSum28 += obs.calories
+                    val isWeekend = cursor.dayOfWeek == DayOfWeek.SATURDAY || cursor.dayOfWeek == DayOfWeek.SUNDAY
+                    if (isWeekend) {
+                        weekendCalSum += obs.calories
+                        weekendCount++
+                    } else {
+                        weekdayCalSum += obs.calories
+                        weekdayCount++
+                    }
                     if (!cursor.isBefore(window14Start)) {
                         completeCalSum14 += obs.calories
                         completeCalCount14++
@@ -81,6 +97,8 @@ internal object IntakeQualityAnalyzer {
         } else {
             null
         }
+        val weekdayAvg = if (weekdayCount >= 3) (weekdayCalSum.toDouble() / weekdayCount).roundToInt() else null
+        val weekendAvg = if (weekendCount >= 2) (weekendCalSum.toDouble() / weekendCount).roundToInt() else null
 
         val weighInsLast28 = validWeighIns.count { !it.date.isBefore(today.minusDays(27)) && !it.date.isAfter(today) }
         val spanDays = computeEffectiveSpanDays(validWeighIns, intakeByDate, dayValidityByDate, today)
@@ -105,6 +123,9 @@ internal object IntakeQualityAnalyzer {
             dayValidityByDate = dayValidityByDate,
             avgIntake28 = avgIntake28,
             avgIntake14 = avgIntake14,
+            completeIntakeCount14 = completeCalCount14,
+            weekdayAvgIntakeKcal = weekdayAvg,
+            weekendAvgIntakeKcal = weekendAvg,
             dataQuality = dataQuality,
         )
     }
@@ -118,8 +139,10 @@ internal object IntakeQualityAnalyzer {
         if (obs.calories < hardIncompleteFloor) {
             return DayIntakeValidity.SUSPECTED_INCOMPLETE
         }
-        val singleMealFloor = max(700, (priorTdee * 0.55f).roundToInt())
-        if (obs.mealTypeCount <= 1 && obs.calories < singleMealFloor) {
+        // OMAD-friendly single-meal rule: multi-item substantial meals (e.g., 1500+ kcal) count as COMPLETE
+        val singleMealFloor = max(850, (priorTdee * 0.48f).roundToInt())
+        val omadItemFloor = max(750, (priorTdee * 0.42f).roundToInt())
+        if (obs.mealTypeCount <= 1 && obs.calories < singleMealFloor && !(obs.itemCount >= 3 && obs.calories >= omadItemFloor)) {
             return DayIntakeValidity.SUSPECTED_INCOMPLETE
         }
         return DayIntakeValidity.COMPLETE

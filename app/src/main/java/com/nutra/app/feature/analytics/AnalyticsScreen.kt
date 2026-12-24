@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.nutra.app.core.common.NutraFormatters
 import com.nutra.app.core.designsystem.NutraCard
 import com.nutra.app.core.designsystem.NutraContentMaxWidth
 import com.nutra.app.core.designsystem.NutraDivider
@@ -292,8 +293,11 @@ fun AnalyticsScreen(
             ?: uiState.profile.currentWeightKg
         LogWeightDialog(
             initialWeight = latestWeight,
+            todayIso = uiState.todayIso,
             onDismiss = viewModel::closeAddWeightDialog,
-            onSave = viewModel::logNewWeight,
+            onSave = { weight, dateIso ->
+                viewModel.logNewWeight(weightKg = weight, dateIso = dateIso)
+            },
         )
     }
 }
@@ -485,6 +489,8 @@ private fun MacroSplitComparisonCard(
                 dotColor = colors.protein,
                 actualPercent = (actualP * 100f).roundToInt(),
                 targetPercent = (targetP * 100f).roundToInt(),
+                actualGrams = averageProteinGrams,
+                targetGrams = goals.proteinGrams,
                 modifier = Modifier.weight(1f),
             )
             MacroSplitColumn(
@@ -492,6 +498,8 @@ private fun MacroSplitComparisonCard(
                 dotColor = colors.carbs,
                 actualPercent = (actualC * 100f).roundToInt(),
                 targetPercent = (targetC * 100f).roundToInt(),
+                actualGrams = averageCarbsGrams,
+                targetGrams = goals.carbsGrams,
                 modifier = Modifier.weight(1f),
             )
             MacroSplitColumn(
@@ -499,6 +507,8 @@ private fun MacroSplitComparisonCard(
                 dotColor = colors.fat,
                 actualPercent = (actualF * 100f).roundToInt(),
                 targetPercent = (targetF * 100f).roundToInt(),
+                actualGrams = averageFatGrams,
+                targetGrams = goals.fatGrams,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -511,6 +521,8 @@ private fun MacroSplitColumn(
     dotColor: Color,
     actualPercent: Int,
     targetPercent: Int,
+    actualGrams: Float,
+    targetGrams: Int,
     modifier: Modifier = Modifier,
 ) {
     val colors = NutraTheme.colors
@@ -535,6 +547,13 @@ private fun MacroSplitColumn(
             text = "%$actualPercent",
             style = NutraTheme.typography.numberMedium,
             color = colors.textPrimary,
+        )
+        Text(
+            text = "${NutraFormatters.formatMacroGrams(actualGrams)} / $targetGrams g",
+            style = NutraTheme.typography.caption,
+            color = colors.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
         Text(
             text = "Hedef %$targetPercent",

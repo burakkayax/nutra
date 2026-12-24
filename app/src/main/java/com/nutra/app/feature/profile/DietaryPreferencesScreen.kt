@@ -302,6 +302,17 @@ fun DietaryPreferencesScreen(
                         },
                     )
 
+                    NutraDivider(modifier = Modifier.padding(vertical = 14.dp))
+
+                    NutraSwitchRow(
+                        title = "Domuz ürünleri ve alkol hariç",
+                        subtitle = "Öğün önerilerinde ve akıllı kombinlerde domuz ve alkol içeren ürünleri filtreler",
+                        checked = dietary.porkAndAlcoholFree,
+                        onCheckedChange = { enabled ->
+                            onDietaryProfileChange(dietary.copy(porkAndAlcoholFree = enabled))
+                        },
+                    )
+
                     if (profile.age < AdaptiveMetabolismEngine.MIN_ADULT_AGE) {
                         NutraDivider(modifier = Modifier.padding(vertical = 14.dp))
                         Text(

@@ -1,9 +1,11 @@
 package com.nutra.app.domain.intelligence
 
 import com.nutra.app.core.common.NutraFormatters
+import com.nutra.app.domain.micronutrient.MicronutrientFocusHint
 import com.nutra.app.domain.model.DailyNutritionSummary
 import com.nutra.app.domain.model.DietStyle
 import com.nutra.app.domain.model.MealType
+import com.nutra.app.domain.usecase.TurkishTextNormalizer
 import kotlinx.collections.immutable.toImmutableList
 import kotlin.math.max
 import kotlin.math.min
@@ -114,6 +116,7 @@ internal object RecommendationEnricher {
         allMicros: Map<MicronutrientType, MicronutrientContribution>,
         microHighlights: List<MicronutrientContribution>,
         missingNote: String?,
+        bloodLabFocusHints: Map<MicronutrientType, MicronutrientFocusHint> = emptyMap(),
     ): MealRecommendation {
         val title = opt.items.take(3).joinToString(" · ") { shortDisplayName(it.food.name) }
         val impact = buildGoalImpactPreview(dailySummary, opt)
@@ -126,6 +129,7 @@ internal object RecommendationEnricher {
             lowMicronutrients = lowMicronutrients,
             highSodiumActive = highSodiumActive,
             classifiedMap = classifiedMap,
+            bloodLabFocusHints = bloodLabFocusHints,
         )
         val resolvedStyleTag = resolveVerifiedStyleTag(
             preferredTag = raw.styleTag,
@@ -214,6 +218,8 @@ internal object RecommendationEnricher {
         highSodiumActive: Boolean,
         allMicros: Map<MicronutrientType, MicronutrientContribution>,
         isHabitAdapted: Boolean,
+        bloodLabFocusNutrients: Set<MicronutrientType> = emptySet(),
+        aboveRefNutrients: Set<MicronutrientType> = emptySet(),
     ): Double {
         var score = rec.fitScore * 1.15
         val count = foods.size.coerceAtLeast(1)
@@ -237,10 +243,28 @@ internal object RecommendationEnricher {
             score += (eatingProfile.homeCookedAffinity - 0.5) * homeRatio * 18.0 * habitWeight
         }
 
-        if (MicronutrientType.FIBER in lowMicronutrients) {
-            val fiber = allMicros[MicronutrientType.FIBER]?.amount ?: 0f
-            score += min(14.0, fiber * 1.6)
+        var microBonusTotal = 0.0
+        fun addMicroBonus(type: MicronutrientType, rawBonus: Double) {
+            if (type in lowMicronutrients && rawBonus > 0.0) {
+                val multiplier = if (type in bloodLabFocusNutrients) 1.25 else 1.0
+                microBonusTotal += rawBonus * multiplier
+            }
         }
+        addMicroBonus(MicronutrientType.FIBER, min(14.0, (allMicros[MicronutrientType.FIBER]?.amount ?: 0f) * 1.6))
+        addMicroBonus(MicronutrientType.IRON, min(10.0, (allMicros[MicronutrientType.IRON]?.amount ?: 0f) * 2.2))
+        addMicroBonus(MicronutrientType.CALCIUM, min(9.0, (allMicros[MicronutrientType.CALCIUM]?.amount ?: 0f) / 45.0))
+        addMicroBonus(MicronutrientType.POTASSIUM, min(8.0, (allMicros[MicronutrientType.POTASSIUM]?.amount ?: 0f) / 140.0))
+        addMicroBonus(MicronutrientType.VITAMIN_C, min(8.0, (allMicros[MicronutrientType.VITAMIN_C]?.amount ?: 0f) / 6.0))
+        addMicroBonus(MicronutrientType.MAGNESIUM, min(8.0, (allMicros[MicronutrientType.MAGNESIUM]?.amount ?: 0f) / 16.0))
+        addMicroBonus(MicronutrientType.ZINC, min(8.0, (allMicros[MicronutrientType.ZINC]?.amount ?: 0f) * 2.2))
+        addMicroBonus(MicronutrientType.VITAMIN_B12, min(10.0, (allMicros[MicronutrientType.VITAMIN_B12]?.amount ?: 0f) * 5.0))
+        score += min(18.0, microBonusTotal)
+
+        if (MicronutrientType.IRON in aboveRefNutrients && (allMicros[MicronutrientType.IRON]?.amount ?: 0f) >= 4.0f) score -= 12.0
+        if (MicronutrientType.VITAMIN_B12 in aboveRefNutrients && (allMicros[MicronutrientType.VITAMIN_B12]?.amount ?: 0f) >= 2.5f) score -= 12.0
+        if (MicronutrientType.CALCIUM in aboveRefNutrients && (allMicros[MicronutrientType.CALCIUM]?.amount ?: 0f) >= 350f) score -= 10.0
+        if (MicronutrientType.POTASSIUM in aboveRefNutrients && (allMicros[MicronutrientType.POTASSIUM]?.amount ?: 0f) >= 900f) score -= 10.0
+        if (MicronutrientType.ZINC in aboveRefNutrients && (allMicros[MicronutrientType.ZINC]?.amount ?: 0f) >= 4.0f) score -= 10.0
         if (highSodiumActive) {
             val na = allMicros[MicronutrientType.SODIUM]?.amount
             if (na != null) {
@@ -300,6 +324,12 @@ internal object RecommendationEnricher {
                     var sim = inter / union
                     if (candPrimaryKey != null && candPrimaryKey == chosen.primaryKey) {
                         sim = max(sim, 0.72)
+                    } else {
+                        val candFamily = extractDishFamily(cand.foods.firstOrNull()?.food?.name)
+                        val chosenFamily = extractDishFamily(chosen.foods.firstOrNull()?.food?.name)
+                        if (candFamily != null && candFamily == chosenFamily) {
+                            sim = max(sim, 0.45)
+                        }
                     }
                     if (sim > maxSim) maxSim = sim
                 }
@@ -358,6 +388,7 @@ internal object RecommendationEnricher {
         lowMicronutrients: Set<MicronutrientType>,
         highSodiumActive: Boolean,
         classifiedMap: Map<String, ClassifiedFood>,
+        bloodLabFocusHints: Map<MicronutrientType, MicronutrientFocusHint> = emptyMap(),
     ): List<String> {
         val reasons = ArrayList<String>(3)
         val calText = NutraFormatters.formatInt(opt.totalCalories)
@@ -372,12 +403,34 @@ internal object RecommendationEnricher {
 
         val fiberContrib = allMicros[MicronutrientType.FIBER]
         val sodiumContrib = allMicros[MicronutrientType.SODIUM]
-        if (fiberContrib != null && fiberContrib.amount >= 2.5f && MicronutrientType.FIBER in lowMicronutrients) {
-            reasons.add("Son günlerde düşük seyreden lif alımına +${fiberContrib.formattedValue} katkı sağlar.")
-        } else if (highSodiumActive && sodiumContrib != null && sodiumContrib.amount <= 650f) {
-            reasons.add("Sodyum dengesini korumak için daha kontrollü tuz içeriğine (${sodiumContrib.formattedValue}) sahip.")
-        } else if (fiberContrib != null && fiberContrib.amount >= 5f) {
-            reasons.add("Yüksek tokluk için +${fiberContrib.formattedValue} lif içerir.")
+        val bestLabMatch = bloodLabFocusHints.entries.firstOrNull { (type, _) ->
+            val amt = allMicros[type]?.amount ?: 0f
+            amt >= meaningfulThresholdFor(type)
+        }
+        val bestDietaryLowMatch = lowMicronutrients.firstOrNull { type ->
+            type != MicronutrientType.FIBER &&
+                type !in bloodLabFocusHints &&
+                (allMicros[type]?.amount ?: 0f) >= meaningfulThresholdFor(type)
+        }
+        when {
+            bestLabMatch != null -> {
+                val contrib = allMicros.getValue(bestLabMatch.key)
+                reasons.add(
+                    "Son ${bestLabMatch.value.sourceBiomarker.shortTitle} tahlilinle uyumlu olarak +${contrib.formattedValue} ${NutraFormatters.lowercaseTr(bestLabMatch.key.shortTitle)} sağlar.",
+                )
+            }
+            fiberContrib != null && fiberContrib.amount >= 2.5f && MicronutrientType.FIBER in lowMicronutrients ->
+                reasons.add("Son günlerde düşük seyreden lif alımına +${fiberContrib.formattedValue} katkı sağlar.")
+            bestDietaryLowMatch != null -> {
+                val contrib = allMicros.getValue(bestDietaryLowMatch)
+                reasons.add(
+                    "Düşük seyreden ${NutraFormatters.lowercaseTr(bestDietaryLowMatch.shortTitle)} alımını +${contrib.formattedValue} ile destekler.",
+                )
+            }
+            highSodiumActive && sodiumContrib != null && sodiumContrib.amount <= 650f ->
+                reasons.add("Sodyum dengesini korumak için daha kontrollü tuz içeriğine (${sodiumContrib.formattedValue}) sahip.")
+            fiberContrib != null && fiberContrib.amount >= 5f ->
+                reasons.add("Yüksek tokluk için +${fiberContrib.formattedValue} lif içerir.")
         }
 
         if (eatingProfile.maturity != HabitMaturity.NONE) {
@@ -396,6 +449,28 @@ internal object RecommendationEnricher {
         }
 
         return reasons.take(3)
+    }
+
+    private fun meaningfulThresholdFor(type: MicronutrientType): Float = when (type) {
+        MicronutrientType.FIBER -> 2.5f
+        MicronutrientType.IRON -> 1.5f
+        MicronutrientType.CALCIUM -> 120f
+        MicronutrientType.POTASSIUM -> 350f
+        MicronutrientType.VITAMIN_C -> 15f
+        MicronutrientType.MAGNESIUM -> 45f
+        MicronutrientType.ZINC -> 1.5f
+        MicronutrientType.VITAMIN_B12 -> 0.5f
+        else -> Float.MAX_VALUE
+    }
+
+    private fun extractDishFamily(foodName: String?): String? {
+        if (foodName.isNullOrBlank()) return null
+        val norm = TurkishTextNormalizer.normalize(foodName)
+        val families = arrayOf(
+            "tavuk", "kofte", "somon", "yumurta", "yulaf", "mercimek",
+            "ton", "nohut", "fasulye", "tofu", "dana", "hindi", "cipura", "levrek",
+        )
+        return families.firstOrNull { norm.contains(it) }
     }
 
     private fun shortDisplayName(name: String): String {

@@ -133,7 +133,7 @@ enum class BiomarkerType(
         isCore = false,
         canonicalUnit = BiomarkerUnit.MMOL_L,
         supportedUnits = listOf(BiomarkerUnit.MMOL_L, BiomarkerUnit.MEQ_L),
-        relatedDietaryNutrients = listOf(MicronutrientType.SODIUM),
+        relatedDietaryNutrients = emptyList(),
         minPlausibleCanonical = 100f,
         maxPlausibleCanonical = 180f,
     ),
@@ -143,7 +143,7 @@ enum class BiomarkerType(
         isCore = false,
         canonicalUnit = BiomarkerUnit.NG_ML,
         supportedUnits = listOf(BiomarkerUnit.NG_ML, BiomarkerUnit.NMOL_L),
-        relatedDietaryNutrients = emptyList(),
+        relatedDietaryNutrients = listOf(MicronutrientType.FOLATE),
         minPlausibleCanonical = 0.5f,
         maxPlausibleCanonical = 100f,
     ),
@@ -153,7 +153,7 @@ enum class BiomarkerType(
         isCore = false,
         canonicalUnit = BiomarkerUnit.G_DL,
         supportedUnits = listOf(BiomarkerUnit.G_DL, BiomarkerUnit.G_L),
-        relatedDietaryNutrients = listOf(MicronutrientType.IRON),
+        relatedDietaryNutrients = listOf(MicronutrientType.IRON, MicronutrientType.VITAMIN_B12, MicronutrientType.FOLATE),
         minPlausibleCanonical = 4f,
         maxPlausibleCanonical = 25f,
     );
@@ -191,6 +191,17 @@ data class BloodLabMeasurement(
     val timestampMillis: Long = 0L,
 )
 
+@Serializable
+enum class FastingState(val title: String) {
+    UNSPECIFIED("Belirtilmedi"),
+    FASTING("Açlık (8-12 sa)"),
+    NON_FASTING("Tokluk");
+
+    companion object {
+        val BY_NAME: Map<String, FastingState> = entries.associateBy { it.name }
+    }
+}
+
 @Immutable
 @Serializable
 data class BloodLabSession(
@@ -200,6 +211,7 @@ data class BloodLabSession(
     val labName: String? = null,
     val note: String? = null,
     val createdAtMillis: Long = 0L,
+    val fastingState: FastingState = FastingState.UNSPECIFIED,
 )
 
 @Immutable
